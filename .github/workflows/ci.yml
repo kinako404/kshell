@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: CGO_ENABLED=0 go build -trimpath -o kshell ./cmd/kshell
+      - run: ./kshell version
+      - run: shellcheck -S warning install.sh .github/scripts/*.sh
+      - run: docker build -t kshell .
+      - run: docker run --rm --entrypoint omp kshell --version

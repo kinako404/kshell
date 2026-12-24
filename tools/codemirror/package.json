@@ -1,0 +1,22 @@
+{
+  "name": "kshell-codemirror",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "rm -rf ../../internal/app/web/vendor/codemirror && esbuild index.js --bundle --splitting --format=esm --minify --target=es2022 --legal-comments=none --outdir=../../internal/app/web/vendor/codemirror --chunk-names=chunks/[name]-[hash] && cp node_modules/@codemirror/view/LICENSE ../../internal/app/web/vendor/codemirror/LICENSE"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.0.0",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/merge": "^6.0.0",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
+    "@lezer/highlight": "^1.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
