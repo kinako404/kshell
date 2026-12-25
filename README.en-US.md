@@ -36,7 +36,7 @@ For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (ran
 - File tree, upload, download, permissions, text editor, image and video preview
 - Quick commands and port forwarding (local, remote, SOCKS5)
 - Agents: a folder and any number of [omp](https://github.com/can1357/oh-my-pi) conversations per server, working in the terminal you are watching; one message to many servers
-- MCP: let Kimi Code, Claude Code, Codex or omp on other machines list your servers, run commands and copy files
+- MCP: let Kimi Code, Claude Code, Codex or omp work on your servers from a pasted code, without addresses or passwords
 
 ## Agents
 
@@ -51,7 +51,13 @@ omp can run commands on the bound server with the rights of the SSH account you 
 
 ## MCP
 
-Settings → MCP turns on `http://<kshell>/mcp` and shows ready-made configuration for Kimi Code, Claude Code, Codex and omp. Tools: `list_servers`, `run`, `terminal_read`, `terminal_type`, `upload` and `download` (the last two return a `curl` command valid for 10 minutes). Agents never see server passwords or keys, but they can run commands on **every** server with the saved accounts, so guard the token like a password.
+1. Turn it on in Settings → MCP and copy the ready-made configuration into Kimi Code, Claude Code, Codex or omp (once per agent).
+2. In the connection manager, right-click a server or folder (or the top row for everything), choose 复制 MCP 口令 and pick how long it lasts.
+3. Paste the code into the conversation: `MCPssh-xxxxxxxx why is the disk full?`
+
+The agent can only use the servers behind that code, and sees nothing without one. It gets names and notes, never addresses, ports, users, passwords or keys; addresses are removed from errors too. Command output is passed through unchanged. A code only works together with the MCP token, and can be revoked in Settings → MCP.
+
+Tools: `list_servers`, `run`, `terminal_read`, `terminal_type`, `upload` and `download` (the last two return a `curl` command valid for 10 minutes).
 
 ## Security
 

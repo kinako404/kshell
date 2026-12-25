@@ -1,9 +1,11 @@
 import { h, mount, errorBox } from '../lib/dom.js';
-import { get, post, put } from '../lib/api.js';
+import { get, post, put, del, isAbort } from '../lib/api.js';
 import { confirmDialog, copyText } from '../lib/dialog.js';
+import { expiryText } from '../lib/mcpcode.js';
+import { fmtAgo } from '../lib/format.js';
 
-// MCP for agents outside kshell: one switch, one token, and the text to
-// paste into each client.
+// MCP for agents outside kshell: one switch, one token, the text to paste
+// into each client, and the codes that say which servers an agent may use.
 
 const json = (server) => JSON.stringify({ mcpServers: { kshell: server } }, null, 2);
 
@@ -25,6 +27,7 @@ export async function mcpSection(signal) {
   const url = new URL('mcp', location.origin + location.pathname).href;
   const msg = h('div', { role: 'status' });
   const code = h('pre', { class: 'mono mcp-code', tabindex: '0', 'aria-label': '配置内容' });
+  const codes = h('div', { class: 'mcp-codes' });
   const where = h('span', { class: 'hint' });
   const pick = h('select', { 'aria-label': 'agent', onchange: () => { client = CLIENTS.find((c) => c.id === pick.value); show(); } },
     CLIENTS.map((c) => h('option', { value: c.id }, c.name)));
@@ -35,13 +38,31 @@ export async function mcpSection(signal) {
     h('div', { class: 'set-row' },
       h('button', { type: 'button', class: 'small', onclick: copy }, '复制'),
       h('button', { type: 'button', class: 'small', onclick: reset }, '换一个令牌')),
-    h('p', { class: 'hint' }, '地址用的是你现在打开网页的这个，agent 那台机器连不到的话，换成它能连到的。'));
+    h('p', { class: 'hint' }, '地址用的是你现在打开网页的这个，agent 那台机器连不到的话，换成它能连到的。'),
+    h('div', { class: 'set-row' }, h('b', null, '口令'), h('span', { class: 'hint' }, '在连接管理器里右键服务器或文件夹来生成')),
+    codes);
 
   function show() {
     on.checked = state.enabled;
     body.hidden = !state.enabled;
     where.textContent = client.where;
     code.textContent = state.enabled ? client.text(url, 'Bearer ' + state.token) : '';
+  }
+
+  async function loadCodes() {
+    try {
+      const [{ codes: list }, { hosts, folders }] = await Promise.all([get('mcp/codes', signal), get('hosts', signal)]);
+      const nameOf = (c) => (c.host_id ? hosts.find((x) => x.id === c.host_id)?.name
+        : c.folder_id ? `📁 ${folders.find((x) => x.id === c.folder_id)?.name}` : '🌐 全部服务器');
+      mount(codes, list.length ? list.map((c) => h('div', { class: 'mcp-codes-row' },
+        h('span', { class: 'mg-text' }, nameOf(c)),
+        h('span', { class: 'hint' }, expiryText(c.expires)),
+        h('span', { class: 'hint' }, c.last_used ? `${fmtAgo(c.last_used)}用过` : '没用过'),
+        h('button', { type: 'button', class: 'small danger', 'aria-label': `作废 ${nameOf(c)} 的口令`, onclick: () => run(async () => { await del(`mcp/codes/${c.id}`); await loadCodes(); return state; }) }, '作废')))
+        : h('p', { class: 'hint' }, '还没有口令。'));
+    } catch (err) {
+      if (!isAbort(err)) mount(codes, errorBox(err));
+    }
   }
 
   async function run(change, done) {
@@ -73,8 +94,9 @@ export async function mcpSection(signal) {
   }
 
   show();
+  await loadCodes();
   return h('section', { class: 'set-group' }, h('h3', null, 'MCP'),
     h('label', { class: 'set-row' }, on, '让其它 agent 使用这里的服务器'),
-    h('p', { class: 'hint set-hint', id: 'mcp-hint' }, '开启后，拿到令牌的 agent 能看到服务器列表，并在所有服务器上执行命令、传文件，权限和你保存的登录账号一样。密码和密钥不会给它。'),
+    h('p', { class: 'hint set-hint', id: 'mcp-hint' }, '开启后，把配置复制给 agent，再把口令贴进对话，它就能在口令管着的服务器上执行命令、传文件，权限和你保存的登录账号一样。没有口令时什么都看不到。地址、用户名、密码和密钥都不会给它。'),
     body, msg);
 }

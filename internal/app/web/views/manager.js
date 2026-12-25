@@ -4,6 +4,7 @@ import { confirmDialog, promptDialog, copyText } from '../lib/dialog.js';
 import { openWindow } from '../lib/window.js';
 import { showMenu } from '../lib/menu.js';
 import { matchHost, openHostDialog } from '../lib/hostform.js';
+import { mcpCodeDialog } from '../lib/mcpcode.js';
 
 // The connection manager: folders inside folders with the servers in them.
 // Double-click or Enter connects, right-click (or ⋯) has the rest, dragging
@@ -156,12 +157,14 @@ async function managerView(win, onConnect) {
       ['编辑', () => editHost(x)],
       ['复制一份', () => editHost(x, true)],
       ['复制地址', () => copyText(x.host).catch(fail)],
+      ['复制 MCP 口令…', () => mcpCodeDialog({ host_id: x.id }, x.name).catch(fail)],
       x.fingerprint ? ['忘记指纹…', () => forgetKey(x)] : null,
       ['-'],
       ['删除', () => removeHost(x), 'danger'],
     ] : [
       ['添加服务器', () => editHost(null)],
       ['新建文件夹', () => newFolder(f ? f.id : 0)],
+      ['复制 MCP 口令…', () => mcpCodeDialog(f ? { folder_id: f.id } : {}, f ? f.name : '全部服务器').catch(fail)],
       f ? ['-'] : null,
       f ? ['重命名', () => renameFolder(f)] : null,
       f ? ['删除', () => removeFolder(f), 'danger'] : null,

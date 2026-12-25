@@ -121,7 +121,8 @@ export async function copyText(text) {
   }
   const ta = h('textarea', { style: 'position:fixed;left:-9999px;top:0' });
   ta.value = text;
-  document.body.appendChild(ta);
+  // outside an open modal dialog nothing can be selected
+  ([...document.querySelectorAll('dialog:modal')].at(-1) || document.body).appendChild(ta);
   ta.select();
   const ok = document.execCommand('copy');
   ta.remove();

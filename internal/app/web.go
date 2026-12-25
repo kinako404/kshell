@@ -107,6 +107,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/mcp", s.mcpSettingsGet)
 	mux.HandleFunc("PUT /api/mcp", s.mcpSettingsPut)
 	mux.HandleFunc("POST /api/mcp/token", s.mcpTokenReset)
+	mux.HandleFunc("GET /api/mcp/codes", s.mcpCodesGet)
+	mux.HandleFunc("POST /api/mcp/codes", s.mcpCodeAdd)
+	mux.HandleFunc("DELETE /api/mcp/codes/{id}", s.mcpCodeDelete)
 	mux.HandleFunc("GET /api/quickcmds", s.quickCmdsGet)
 	mux.HandleFunc("PUT /api/quickcmds", s.quickCmdsPut)
 

@@ -8,6 +8,7 @@ import { addrOf } from '../lib/hostform.js';
 import { createFileBrowser } from '../lib/filebrowser.js';
 import { createSysMonitor } from '../lib/sysmon.js';
 import { createAgentPane } from '../lib/agentpane.js';
+import { mcpCodeDialog } from '../lib/mcpcode.js';
 import { createQuickPanel, resetQuickCmds } from '../lib/quickcmds.js';
 import { openManager } from './manager.js';
 import { forwardsView } from './forwards.js';
@@ -285,6 +286,7 @@ function renderTabs() {
     onauxclick: (e) => { if (e.button === 1) closeTab(t); },
     oncontextmenu: (e) => showMenu(e, [
       ['复制标签', () => copyTab(t).catch((err) => setState(t, t.state, `复制标签失败：${err.message}`))],
+      ['复制 MCP 口令…', () => mcpCodeDialog({ host_id: t.hostId }, t.title).catch((err) => setState(t, t.state, `生成口令失败：${err.message}`))],
       ['-'],
       ['关闭', () => closeTab(t)],
     ]),
