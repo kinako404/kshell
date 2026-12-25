@@ -547,6 +547,12 @@ select:disabled { opacity: .6; }
 .agent-root input { flex: 1; min-width: 0; }
 #agent-root-hint { margin: 0 0 8px; }
 
+/* ---- MCP */
+.mcp-body { padding-inline-start: 24px; }
+dialog.dialog .mcp-body select, .mcp-body select { width: auto; }
+.mcp-code { margin: 6px 0; padding: 8px 10px; max-height: 280px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--code-bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-body .hint { margin: 0 0 8px; }
+
 /* ---- 对话列表 */
 .agent-talk { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .cv { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }

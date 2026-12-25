@@ -36,6 +36,7 @@ For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (ran
 - File tree, upload, download, permissions, text editor, image and video preview
 - Quick commands and port forwarding (local, remote, SOCKS5)
 - Agents: a folder and any number of [omp](https://github.com/can1357/oh-my-pi) conversations per server, working in the terminal you are watching; one message to many servers
+- MCP: let Kimi Code, Claude Code, Codex or omp on other machines list your servers, run commands and copy files
 
 ## Agents
 
@@ -47,6 +48,10 @@ sudo -u kshell -H /var/lib/kshell/.local/bin/omp
 ```
 
 omp can run commands on the bound server with the rights of the SSH account you entered.
+
+## MCP
+
+Settings → MCP turns on `http://<kshell>/mcp` and shows ready-made configuration for Kimi Code, Claude Code, Codex and omp. Tools: `list_servers`, `run`, `terminal_read`, `terminal_type`, `upload` and `download` (the last two return a `curl` command valid for 10 minutes). Agents never see server passwords or keys, but they can run commands on **every** server with the saved accounts, so guard the token like a password.
 
 ## Security
 

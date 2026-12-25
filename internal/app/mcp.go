@@ -14,11 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
 // 给 agent 用的 MCP 接口（Streamable HTTP，无会话，回答都是普通 JSON）：POST /mcp/{服务器编号}。
 // 凭 prepareAgent 写进专属文件夹的令牌访问，一个令牌只能操作它那一台服务器。
+// 给 kshell 以外的 agent 用的在 mcpopen.go。
 
 const (
 	agentRunDefault = 2 * time.Minute
@@ -100,6 +102,14 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "这台服务器没有开启绑定 Agent")
 		return
 	}
+	s.serveMCP(w, r, mcpTools, "", func(ctx context.Context, t mcpTool, args json.RawMessage) (string, error) {
+		return t.call(s, ctx, h, args)
+	})
+}
+
+type mcpCall func(ctx context.Context, t mcpTool, args json.RawMessage) (string, error)
+
+func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, tools []mcpTool, instructions string, call mcpCall) {
 	var req struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
@@ -126,21 +136,25 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		if v != "2025-11-25" && v != "2025-03-26" && v != "2024-11-05" {
 			v = "2025-06-18"
 		}
-		reply("result", map[string]any{
+		res := map[string]any{
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]string{"name": "kshell", "version": "1"},
-		})
+		}
+		if instructions != "" {
+			res["instructions"] = instructions
+		}
+		reply("result", res)
 	case "ping":
 		reply("result", map[string]any{})
 	case "tools/list":
-		reply("result", map[string]any{"tools": mcpTools})
+		reply("result", map[string]any{"tools": tools})
 	case "tools/call":
-		for _, t := range mcpTools {
+		for _, t := range tools {
 			if t.Name != req.Params.Name {
 				continue
 			}
-			text, err := t.call(s, r.Context(), h, req.Params.Arguments)
+			text, err := call(r.Context(), t, req.Params.Arguments)
 			if err != nil {
 				text = strings.TrimSpace(text + "\n" + err.Error())
 			}
@@ -411,6 +425,11 @@ func (s *Server) mcpUpload(ctx context.Context, h Host, raw json.RawMessage) (st
 	if info.Mode()&0o100 != 0 {
 		mode = 0o755
 	}
+	return s.putFile(c, h.ID, dest, src, mode)
+}
+
+// putFile 先写到旁边的临时文件，写完再换上去；mode 是新文件的权限，已有的文件保持原来的。
+func (s *Server) putFile(c *sftp.Client, hostID int64, dest string, src io.Reader, mode os.FileMode) (string, error) {
 	if old, err := c.Stat(dest); err == nil {
 		if old.IsDir() {
 			return "", errors.New("remote 是个目录，要写上文件名")
@@ -433,7 +452,7 @@ func (s *Server) mcpUpload(ctx context.Context, h Host, raw json.RawMessage) (st
 		_ = c.Remove(tmp)
 		return "", fmt.Errorf("上传失败：%v", err)
 	}
-	log.Printf("服务器 %d agent 上传 %s（%d 字节）", h.ID, dest, n)
+	log.Printf("服务器 %d agent 上传 %s（%d 字节）", hostID, dest, n)
 	return fmt.Sprintf("已上传到 %s，%d 字节，权限 %o", dest, n, mode), nil
 }
 

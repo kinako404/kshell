@@ -104,6 +104,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/agent/batch/{id}/stop", s.batchStop)
 	mux.HandleFunc("GET /api/agent/settings", s.agentSettingsGet)
 	mux.HandleFunc("PUT /api/agent/settings", s.agentSettingsPut)
+	mux.HandleFunc("GET /api/mcp", s.mcpSettingsGet)
+	mux.HandleFunc("PUT /api/mcp", s.mcpSettingsPut)
+	mux.HandleFunc("POST /api/mcp/token", s.mcpTokenReset)
 	mux.HandleFunc("GET /api/quickcmds", s.quickCmdsGet)
 	mux.HandleFunc("PUT /api/quickcmds", s.quickCmdsPut)
 
@@ -128,9 +131,14 @@ func (s *Server) routes() http.Handler {
 	})
 	// 不在 /api/ 下：omp 没有登录 cookie，用自己的令牌
 	mux.HandleFunc("POST /mcp/{id}", s.mcp)
+	mux.HandleFunc("POST /mcp", s.mcpOpen)
+	mux.HandleFunc("GET /mcp/file", s.mcpFileGet)
+	mux.HandleFunc("PUT /mcp/file", s.mcpFilePut)
 	mux.HandleFunc("GET /agentlink/{id}/next", s.linkNext)
 	mux.HandleFunc("POST /agentlink/{id}/state", s.linkState)
-	mux.HandleFunc("/mcp/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusMethodNotAllowed) })
+	notAllowed := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusMethodNotAllowed) }
+	mux.HandleFunc("/mcp", notAllowed)
+	mux.HandleFunc("/mcp/", notAllowed)
 	return csrf(s.auth.guardAPI(mux))
 }
 

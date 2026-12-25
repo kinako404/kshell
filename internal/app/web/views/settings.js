@@ -2,6 +2,7 @@ import { h, mount, errorBox, field } from '../lib/dom.js';
 import { get, post, put } from '../lib/api.js';
 import { prefs, loadPrefs, setPrefs } from '../lib/prefs.js';
 import { autoRouteSection } from './autoroute.js';
+import { mcpSection } from './mcp.js';
 
 const THEMES = [['system', '跟随系统'], ['dark', '黑色'], ['light', '白色']];
 
@@ -56,6 +57,7 @@ export async function settingsView(ctx) {
       h('label', { class: 'set-row' }, agentTerminal, '在上面的终端里执行命令，看得到过程'),
       h('p', { class: 'hint set-hint', id: 'agent-terminal-hint' }, '关掉后在后台执行，终端里看不到。没开终端，或终端里正跑着别的程序时，也会自动改在后台执行。'),
       await agentForm(ctx.signal)),
+    await mcpSection(ctx.signal),
     h('section', { class: 'set-group' }, h('h3', null, '修改登录密码'), passwordForm()));
 }
 

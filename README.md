@@ -58,6 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/kinako404/kshell/main/install.sh \
 - **文件**：目录树、上传下载、改权限、在线编辑、图片和视频预览
 - **快捷命令**、**端口转发**（本地、远程、SOCKS5）
 - **Agent**：每台服务器一个独立文件夹和多个 [omp](https://github.com/can1357/oh-my-pi) 对话，命令可以直接在你眼前的终端里执行；📣 一条消息群发给多台服务器
+- **MCP**：让别的机器上的 Kimi Code、Claude Code、Codex、omp 看到服务器列表，直接在上面执行命令、传文件
 
 ![连接管理器](docs/images/manager.png)
 
@@ -79,6 +80,19 @@ sudo -u kshell -H /var/lib/kshell/.local/bin/omp
 已经在本机配好 omp 的，把 `~/.omp/agent` 里的 `config.yml`、`models.yml`、`agent.db` 复制到 `/var/lib/kshell/.omp/agent/`，再运行一次 `install.sh upgrade`。
 
 omp 能在绑定的服务器上执行命令，权限等于你填的那个 SSH 账号。
+
+## 给别的 agent 用（MCP）
+
+设置 → MCP，打开“让其它 agent 使用这里的服务器”，选你用的 agent，把显示的配置复制过去。地址是 `http://<kshell 地址>/mcp`，工具有：
+
+| 工具 | 作用 |
+|---|---|
+| `list_servers` | 列出服务器：编号、名称、地址、文件夹、备注、终端开没开 |
+| `run` | 执行命令，返回输出和退出码。开着终端时在终端里执行，看得到过程（设置里可以关） |
+| `terminal_read` / `terminal_type` | 看、操作你正开着的终端 |
+| `upload` / `download` | 返回一条 10 分钟有效的 `curl` 命令，agent 在自己的机器上执行它来传文件 |
+
+agent 拿不到服务器的密码和密钥，但能以保存的账号在**所有**服务器上执行命令，令牌要像密码一样保管。“换一个令牌”会让旧的马上失效。
 
 ## 安全
 
