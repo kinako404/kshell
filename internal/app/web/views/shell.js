@@ -201,7 +201,7 @@ setIdle(() => { if (active && active.term) active.term.focus(); });
 
 const forwards = () => openWindow('端口转发', forwardsView, { id: 'forwards', icon: '🔀', width: 960, height: 460 });
 const keys = () => openWindow('密钥', keysView, KEYS_WINDOW);
-const settings = () => openWindow('设置', settingsView, { id: 'settings', icon: '⚙️', width: 560, height: 680 });
+const settings = () => openWindow('设置', settingsView, { id: 'settings-pages', key: 'settings', icon: '⚙️', width: 760, height: 560, cls: 'flush' });
 
 const batch = () => openBatch({ onOpen: (id, convo) => openAgent(id, convo).catch(() => {}) });
 

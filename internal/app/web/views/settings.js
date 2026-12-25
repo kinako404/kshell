@@ -1,17 +1,85 @@
-import { h, mount, errorBox, field } from '../lib/dom.js';
-import { get, post, put } from '../lib/api.js';
+import { h, mount, errorBox, field, loading } from '../lib/dom.js';
+import { get, post, put, isAbort } from '../lib/api.js';
 import { prefs, loadPrefs, setPrefs } from '../lib/prefs.js';
-import { autoRouteSection } from './autoroute.js';
-import { mcpSection } from './mcp.js';
+import { setting, toggle, choice } from '../lib/setting.js';
+import { autoRoutePage } from './autoroute.js';
+import { mcpPage } from './mcp.js';
 
+// Settings: the kinds on the left, one page of them on the right. A page is
+// built the first time it is opened and kept, so nothing half done on it is
+// lost by looking at another.
+
+const PAGE_KEY = 'kshell.settingsPage';
 const THEMES = [['system', '跟随系统'], ['dark', '黑色'], ['light', '白色']];
 
+const PAGES = [
+  { id: 'general', icon: '🔧', name: '常规', view: generalPage },
+  { id: 'route', icon: '🧭', name: '傻瓜跳板', view: autoRoutePage },
+  { id: 'agent', icon: '🤖', name: 'Agent', view: agentPage },
+  { id: 'mcp', icon: '🔌', name: 'MCP', view: mcpPage },
+  { id: 'password', icon: '🔒', name: '登录密码', view: passwordPage },
+];
+
 export async function settingsView(ctx) {
+  const tabs = PAGES.map((p) => h('button', {
+    type: 'button', role: 'tab', id: `set-tab-${p.id}`, class: 'set-tab', onclick: () => open(p),
+  }, h('span', { 'aria-hidden': 'true' }, p.icon), p.name));
+  const panels = PAGES.map((p) => h('div', { role: 'tabpanel', class: 'set-page', 'aria-labelledby': `set-tab-${p.id}`, hidden: true }));
+  const built = new Set();
+
+  async function build(p, body) {
+    built.add(p);
+    mount(body, loading());
+    try {
+      mount(body, await p.view(ctx.signal));
+    } catch (err) {
+      if (isAbort(err)) return;
+      built.delete(p); // opening it again tries again
+      mount(body, errorBox(err));
+    }
+  }
+
+  function open(p) {
+    PAGES.forEach((x, i) => {
+      const on = x === p;
+      tabs[i].setAttribute('aria-selected', String(on));
+      tabs[i].tabIndex = on ? 0 : -1;
+      panels[i].hidden = !on;
+      if (!on) return;
+      if (!built.has(p)) {
+        const body = h('div', { class: 'set-body' });
+        mount(panels[i], h('h3', null, p.name), body);
+        build(p, body);
+      }
+      tabs[i].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    localStorage.setItem(PAGE_KEY, p.id);
+  }
+
+  const nav = h('div', {
+    class: 'set-nav', role: 'tablist', 'aria-label': '设置分类', 'aria-orientation': 'vertical',
+    onkeydown: (e) => {
+      const at = tabs.indexOf(e.target);
+      const to = { ArrowDown: at + 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (at < 0 || to === undefined) return;
+      e.preventDefault();
+      const i = (to + tabs.length) % tabs.length;
+      open(PAGES[i]);
+      tabs[i].focus();
+    },
+  }, tabs);
+
+  ctx.show(h('div', { class: 'set' }, nav, h('div', { class: 'set-main' }, panels)));
+  open(PAGES.find((p) => p.id === localStorage.getItem(PAGE_KEY)) || PAGES[0]);
+}
+
+// prefsPage is a page of prefs: rows(change) builds it, show() puts the
+// controls to what is in force, also after a change that failed or was made
+// elsewhere.
+async function prefsPage(signal, rows) {
   await loadPrefs();
   const msg = h('div');
-  // change stores a setting; when that fails the controls go back to what
-  // is in force
-  async function change(next) {
+  const { el, show } = rows(async (next) => {
     try {
       await setPrefs(next);
       mount(msg);
@@ -19,46 +87,49 @@ export async function settingsView(ctx) {
       mount(msg, errorBox(err));
     }
     show();
-  }
-
-  const themes = THEMES.map(([id, text]) => {
-    const radio = h('input', { type: 'radio', name: 'theme', value: id, onchange: () => change({ theme: id }) });
-    return { id, radio, el: h('label', { class: 'set-choice' }, radio, text) };
   });
-  const confirmClose = h('input', { type: 'checkbox', onchange: () => change({ confirm_close: confirmClose.checked }) });
-  const reconnect = h('input', { type: 'checkbox', onchange: () => change({ reconnect: reconnect.checked }) });
-  const agentTerminal = h('input', { type: 'checkbox', 'aria-describedby': 'agent-terminal-hint', onchange: () => change({ agent_terminal: agentTerminal.checked }) });
-  const limit = h('input', {
-    type: 'number', min: '0', max: '1440', step: '1', required: true, class: 'set-num',
-    onchange: () => (limit.reportValidity() ? change({ reconnect_min: Number(limit.value) }) : show()),
-  });
-
-  function show() {
-    for (const t of themes) t.radio.checked = t.id === prefs.theme;
-    confirmClose.checked = prefs.confirm_close;
-    reconnect.checked = prefs.reconnect;
-    limit.value = String(prefs.reconnect_min);
-    limit.disabled = !prefs.reconnect;
-    agentTerminal.checked = prefs.agent_terminal;
-  }
   show();
-  // they can change elsewhere too (以后不再提示)
-  window.addEventListener('prefschange', show, { signal: ctx.signal });
+  window.addEventListener('prefschange', show, { signal });
+  return [el, msg];
+}
 
-  ctx.show(
-    h('section', { class: 'set-group' }, h('h3', null, '外观'),
-      h('div', { class: 'set-row', role: 'radiogroup', 'aria-label': '主题' }, h('span', { class: 'set-name' }, '主题'), themes.map((t) => t.el))),
-    h('section', { class: 'set-group' }, h('h3', null, '终端'),
-      h('label', { class: 'set-row' }, confirmClose, '关闭终端标签前先提示'),
-      h('label', { class: 'set-row' }, reconnect, 'SSH 断开后自动尝试重连'),
-      h('label', { class: 'set-row set-sub' }, '重连时间上限', limit, '分钟', h('span', { class: 'hint' }, '超过就停下，0 = 不限'))),
-    msg, autoRouteSection(ctx.signal),
-    h('section', { class: 'set-group' }, h('h3', null, 'Agent'),
-      h('label', { class: 'set-row' }, agentTerminal, '在上面的终端里执行命令，看得到过程'),
-      h('p', { class: 'hint set-hint', id: 'agent-terminal-hint' }, '关掉后在后台执行，终端里看不到。没开终端，或终端里正跑着别的程序时，也会自动改在后台执行。'),
-      await agentForm(ctx.signal)),
-    await mcpSection(ctx.signal),
-    h('section', { class: 'set-group' }, h('h3', null, '修改登录密码'), passwordForm()));
+function generalPage(signal) {
+  return prefsPage(signal, (change) => {
+    const theme = choice(THEMES, (id) => change({ theme: id }));
+    const confirmClose = toggle({ onchange: () => change({ confirm_close: confirmClose.checked }) });
+    const reconnect = toggle({ onchange: () => change({ reconnect: reconnect.checked }) });
+    const limit = h('input', {
+      type: 'number', min: '0', max: '1440', step: '1', required: true, class: 'set-num',
+      onchange: () => (limit.reportValidity() ? change({ reconnect_min: Number(limit.value) }) : show()),
+    });
+    const show = () => {
+      theme.set(prefs.theme);
+      confirmClose.checked = prefs.confirm_close;
+      reconnect.checked = prefs.reconnect;
+      limit.value = String(prefs.reconnect_min);
+      limit.disabled = !prefs.reconnect;
+    };
+    return {
+      el: [
+        setting('主题', theme.el, '所有浏览器共用'),
+        setting('关闭终端标签前先提示', confirmClose),
+        setting('SSH 断开后自动重连', reconnect),
+        setting('重连时间上限', limit, '超过就停下，0 = 不限', '分钟'),
+      ],
+      show,
+    };
+  });
+}
+
+async function agentPage(signal) {
+  const rows = await prefsPage(signal, (change) => {
+    const inTerm = toggle({ onchange: () => change({ agent_terminal: inTerm.checked }) });
+    return {
+      el: setting('在终端里执行命令', inTerm, '看得到过程。关掉后在后台执行；没开终端，或终端里正跑着别的程序时，也会自动改在后台。'),
+      show: () => { inTerm.checked = prefs.agent_terminal; },
+    };
+  });
+  return [rows, await agentForm(signal)];
 }
 
 // agentForm sets the folder that holds every server's agent folder.
@@ -68,6 +139,7 @@ async function agentForm(signal) {
   const msg = h('div', { role: 'status' });
   const ok = h('button', { type: 'submit' }, '保存');
   return h('form', {
+    class: 'set-block',
     onsubmit: async (e) => {
       e.preventDefault();
       ok.disabled = true;
@@ -84,19 +156,21 @@ async function agentForm(signal) {
       }
     },
   },
-  h('label', { class: 'field' }, h('span', { class: 'field-label' }, '母目录'), h('div', { class: 'agent-root' }, dir, ok)),
-  msg,
-  h('p', { class: 'hint', id: 'agent-root-hint' }, '每台绑定了 Agent 的服务器在这里有一个子文件夹。换目录时，已有的文件夹和对话会一起搬过去，正在跑的 omp 会先停下。在母目录里放一个 AGENTS.md，里面的要求对所有服务器都有效。'));
+  h('label', { class: 'set-stack' }, '母目录', h('div', { class: 'set-join' }, dir, ok)),
+  h('p', { class: 'hint', id: 'agent-root-hint' }, '每台绑定了 Agent 的服务器在里面有一个子文件夹。换目录时，文件夹和对话会一起搬过去，正在跑的 omp 会先停下。'),
+  h('p', { class: 'hint' }, '在母目录里放一个 AGENTS.md，里面的要求对所有服务器都有效。'),
+  msg);
 }
 
-function passwordForm() {
+function passwordPage() {
   const input = (complete) => h('input', { type: 'password', required: true, autocomplete: complete });
   const current = input('current-password');
   const next = input('new-password');
   const again = input('new-password');
-  const msg = h('div');
+  const msg = h('div', { role: 'status' });
   const ok = h('button', { type: 'submit', class: 'primary' }, '修改密码');
   const form = h('form', {
+    class: 'set-password',
     onsubmit: async (e) => {
       e.preventDefault();
       if (next.value !== again.value) {

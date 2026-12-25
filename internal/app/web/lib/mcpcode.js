@@ -41,6 +41,7 @@ export async function mcpCodeDialog(target, name) {
           label();
         }
         const { code, expires } = await post('mcp/codes', { ...target, hours: Number(hours.value) });
+        window.dispatchEvent(new Event('mcpchange'));
         done(code, expires, await copyText(code).then(() => true, () => false));
       } catch (err) {
         ok.disabled = false;

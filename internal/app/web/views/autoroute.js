@@ -1,9 +1,10 @@
 import { h, mount, errorBox } from '../lib/dom.js';
 import { get, put, post, isAbort } from '../lib/api.js';
 import { openWindow } from '../lib/window.js';
+import { setting, toggle, choice } from '../lib/setting.js';
 import { proxiesView, proxyAddr, PROXIES_WINDOW, PROXY_KINDS } from './proxies.js';
 
-// 傻瓜跳板 in the settings: which way to go for servers in which country or
+// The 傻瓜跳板 page of the settings: which way to go for servers in which country or
 // continent. Every change is stored at once.
 
 const SOURCES = ['ip.sb', 'country.is'];
@@ -30,14 +31,14 @@ function regionSelect(current, onchange) {
     h('optgroup', { label: '全部国家 / 地区' }, byName.filter(([c]) => !COMMON.includes(c)).map(([c, text]) => opt('country', c, text))));
 }
 
-export function autoRouteSection(signal) {
+export async function autoRoutePage(signal) {
   let route = { enabled: false, source: SOURCES[0], default_proxy: 0, rules: [] };
   let proxies = [];
   // rules being added, with no region chosen yet, are only on this page
   let drafts = [];
   const msg = h('div');
   const box = h('div');
-  const result = h('div', { class: 'route-result' });
+  const result = h('div', { class: 'route-result', role: 'status' });
 
   const proxySelect = (current, onchange, label) => h('select', { 'aria-label': label, onchange },
     h('option', { value: '0' }, '直出'),
@@ -66,15 +67,15 @@ export function autoRouteSection(signal) {
   }
 
   function render() {
-    const on = h('input', { type: 'checkbox', checked: route.enabled, onchange: () => save({ ...route, enabled: on.checked }) });
-    const other = proxySelect(route.default_proxy, () => save({ ...route, default_proxy: Number(other.value) }), '默认走哪条');
+    const on = toggle({ checked: route.enabled, onchange: () => save({ ...route, enabled: on.checked }) });
+    const source = choice(SOURCES.map((x) => [x, x]), (id) => save({ ...route, source: id }));
+    source.set(route.source);
+    const other = proxySelect(route.default_proxy, () => save({ ...route, default_proxy: Number(other.value) }), '其它地区走哪条');
     mount(box,
-      h('label', { class: 'set-row' }, on, '开启：按服务器所在地区自动选择线路'),
-      h('div', { class: 'set-row set-sub', role: 'radiogroup', 'aria-label': 'IP 库' }, h('span', { class: 'set-name' }, 'IP 库'),
-        SOURCES.map((s) => h('label', { class: 'set-choice' },
-          h('input', { type: 'radio', name: 'geo-source', value: s, checked: s === route.source, onchange: () => save({ ...route, source: s }) }), s))),
-      h('div', { class: route.enabled ? 'route-rules' : 'route-rules off' },
-        h('div', { class: 'route-row' }, h('span', { class: 'route-default' }, '默认'), other, h('span')),
+      setting('按地区自动选线路', on, '用于跳板方式是“自动”的服务器，内网地址始终直出'),
+      setting('IP 库', source.el, '用来查服务器在哪个国家，结果保留 7 天'),
+      h('div', { class: route.enabled ? 'set-block' : 'set-block off' },
+        h('div', { class: 'route-row route-head' }, h('span', null, '服务器在'), h('span', null, '走哪条'), h('span')),
         route.rules.map((r, i) => ruleRow(r,
           (next) => save({ ...route, rules: route.rules.map((x, k) => (k === i ? next : x)) }),
           () => save({ ...route, rules: route.rules.filter((x, k) => k !== i) }))),
@@ -89,9 +90,11 @@ export function autoRouteSection(signal) {
             drafts = drafts.filter((x, k) => k !== i);
             render();
           })),
+        h('div', { class: 'route-row' }, h('span', { class: 'route-default' }, route.rules.length || drafts.length ? '其它地区' : '所有地区'), other, h('span')),
         h('div', { class: 'route-tools' },
           h('button', { type: 'button', class: 'small', onclick: () => { drafts.push({ kind: 'country', code: '', proxy_id: 0 }); render(); } }, '+ 添加规则'),
-          h('button', { type: 'button', class: 'link small', onclick: () => openWindow('代理', proxiesView, PROXIES_WINDOW) }, '添加或管理代理…'))));
+          h('button', { type: 'button', class: 'link small', onclick: () => openWindow('代理', proxiesView, PROXIES_WINDOW) }, '管理代理…'),
+          h('span', { class: 'hint' }, '国家的规则优先于大洲'))));
   }
 
   async function load() {
@@ -106,10 +109,10 @@ export function autoRouteSection(signal) {
     }
   }
 
-  const host = h('input', { placeholder: 'IP 或域名', required: true, autocomplete: 'off', spellcheck: 'false', 'aria-label': '要测试的 IP 或域名' });
-  const go = h('button', { type: 'submit', class: 'small' }, '看走哪条');
+  const host = h('input', { placeholder: 'IP 或域名', required: true, autocomplete: 'off', spellcheck: 'false' });
+  const go = h('button', { type: 'submit' }, '查一下');
   const tester = h('form', {
-    class: 'route-row route-test',
+    class: 'set-block',
     onsubmit: async (e) => {
       e.preventDefault();
       go.disabled = true;
@@ -128,10 +131,11 @@ export function autoRouteSection(signal) {
         go.disabled = false;
       }
     },
-  }, host, go);
+  },
+  h('label', { class: 'set-stack' }, '试试某台会走哪条', h('div', { class: 'set-join' }, host, go)),
+  result);
 
-  load();
+  await load();
   window.addEventListener('proxieschange', load, { signal });
-  return h('section', { class: 'set-group' }, h('h3', null, '傻瓜跳板'), box, msg, tester, result,
-    h('p', { class: 'hint route-note' }, '用于跳板方式是“自动”的服务器。每次连接时先在本地解析出 IP，再用选定的 IP 库查地区（结果保留 7 天，换库后重新查）。国家优先于大洲；内网地址始终直出。'));
+  return [box, msg, tester];
 }
