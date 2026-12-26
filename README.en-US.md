@@ -29,7 +29,7 @@ For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (ran
 
 ## Features
 
-- Server folders, drag and drop, search; password or key login; SOCKS5, HTTP or SSH jump
+- Server folders, drag and drop, tags (search `#tag` or click one to filter); password or key login; SOCKS5, HTTP or SSH jump
 - Automatic proxy by the server's country or continent
 - Tabbed terminals that survive page reloads and reconnect after drops
 - Load, CPU, memory, processes, traffic, latency, disks and optional GPU

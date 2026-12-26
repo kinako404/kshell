@@ -1,7 +1,7 @@
 import { h, mount, errorBox } from '../lib/dom.js';
 import { get, post, isAbort } from '../lib/api.js';
 import { openWindow } from '../lib/window.js';
-import { addrOf, matchHost } from '../lib/hostform.js';
+import { addrOf, hostFilter } from '../lib/hostform.js';
 
 // 群发消息: one message to the omp of every ticked server. The servers are
 // picked from their folders on the left, connected or not; under the message
@@ -42,7 +42,7 @@ function batchView(win, onOpen) {
 
   const msg = h('div');
   const tree = h('div', { class: 'bm-tree', role: 'group', 'aria-label': '发给哪些服务器' });
-  const search = h('input', { type: 'search', placeholder: '搜索', 'aria-label': '搜索服务器', oninput: () => renderTree() });
+  const search = h('input', { type: 'search', placeholder: '搜索，或 #标签', 'aria-label': '搜索服务器', oninput: () => renderTree() });
   const all = h('input', { type: 'checkbox', onchange: () => pick(matching(), all.checked) });
   const count = h('span', { class: 'hint' });
   const text = h('textarea', { class: 'bm-text', required: true, placeholder: '写给每台服务器的 omp，可以写多行', oninput: () => { draft = text.value; } });
@@ -52,10 +52,7 @@ function batchView(win, onOpen) {
   const log = h('div', { class: 'bm-log' });
 
   const fail = (err) => { if (!isAbort(err)) mount(msg, errorBox(err)); };
-  const matching = () => {
-    const words = search.value.trim();
-    return hosts.filter((x) => !words || matchHost(x, words));
-  };
+  const matching = () => hosts.filter(hostFilter(hosts, search.value));
 
   function pick(list, on) {
     for (const x of list) {

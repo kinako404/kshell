@@ -2,14 +2,23 @@ import { h, mount, errorBox, field } from './dom.js';
 import { get, post, put } from './api.js';
 import { openDialog } from './dialog.js';
 import { openWindow } from './window.js';
+import { tagInput, allTags } from './tags.js';
 import { keysView, KEYS_WINDOW } from '../views/keys.js';
 import { proxiesView, proxyAddr, PROXIES_WINDOW, PROXY_KINDS } from '../views/proxies.js';
 
 export const addrOf = (x) => `${x.user}@${x.host.includes(':') ? `[${x.host}]` : x.host}${x.port === 22 ? '' : ':' + x.port}`;
 
-export function matchHost(x, text) {
-  const hay = `${x.name} ${addrOf(x)} ${x.note}`.toLowerCase();
-  return text.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+// hostFilter turns what is in a search box into a test for one of hosts: every
+// word has to be found. #word asks for that tag, or while no server has it (it
+// is still being typed) for tags starting with it.
+export function hostFilter(hosts, text) {
+  const known = new Set(allTags(hosts).map((t) => t.toLowerCase()));
+  const tests = text.toLowerCase().replaceAll('＃', '#').split(/\s+/).filter(Boolean).map((w) => {
+    if (w[0] !== '#') return (x) => `${x.name} ${addrOf(x)} ${x.tags.join(' ')} ${x.note}`.toLowerCase().includes(w);
+    const tag = w.slice(1);
+    return (x) => x.tags.some((t) => (known.has(tag) ? t.toLowerCase() === tag : t.toLowerCase().startsWith(tag)));
+  });
+  return (x) => tests.every((ok) => ok(x));
 }
 
 // folderOptions lists the folders as <option>s, indented by depth.
@@ -30,7 +39,7 @@ function folderOptions(folders, current) {
 export async function openHostDialog({ old, copy, hosts, folders, folderId = 0, onSaved }) {
   let [{ keys }, { proxies }, route, { root }] = await Promise.all([get('keys'), get('proxies'), get('autoroute'), get('agent/settings')]);
   const editing = old && !copy;
-  const v = old || { name: '', folder_id: folderId, host: '', port: 22, user: 'root', auth: 'password', key_id: 0, jump_id: 0, note: '' };
+  const v = old || { name: '', folder_id: folderId, host: '', port: 22, user: 'root', auth: 'password', key_id: 0, jump_id: 0, tags: [], note: '' };
   const d = openDialog({ title: editing ? `编辑服务器 - ${v.name}` : '添加服务器', icon: '🖥️', wide: true });
   const input = (value, attrs) => h('input', { value: String(value), autocomplete: 'off', spellcheck: 'false', ...attrs });
 
@@ -98,6 +107,7 @@ export async function openHostDialog({ old, copy, hosts, folders, folderId = 0, 
   fillHops(v.jump_id || v.proxy_id || 0);
   const agent = h('input', { type: 'checkbox', checked: Boolean(v.agent), 'aria-describedby': 'agent-hint' });
   const agentDir = editing && v.agent_dir ? `${root}/${v.agent_dir}` : `${root}/ 下它自己的文件夹里`;
+  const tags = tagInput(v.tags, hosts);
   const note = h('textarea', { rows: '2', maxlength: '500' });
   note.value = v.note;
 
@@ -124,6 +134,7 @@ export async function openHostDialog({ old, copy, hosts, folders, folderId = 0, 
     proxy_id: via.value in PROXY_KINDS ? Number(hop.value) : 0,
     direct: via.value === 'direct',
     agent: agent.checked,
+    tags: tags.value(),
     note: note.value,
   });
 
@@ -172,6 +183,7 @@ export async function openHostDialog({ old, copy, hosts, folders, folderId = 0, 
   h('div', { class: 'agent-set' },
     h('label', { class: 'set-row' }, agent, '开启绑定 Agent（omp）'),
     h('p', { class: 'hint', id: 'agent-hint' }, `连接后，下方面板多一个 Agent 页。它的对话和配套文件放在 ${agentDir}`)),
+  h('div', { class: 'tag-field' }, field('标签', tags.input), tags.picks),
   field('备注', note),
   msg,
   h('div', { class: 'toolbar end' }, test, h('span', { class: 'spacer' }),

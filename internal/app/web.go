@@ -74,6 +74,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/hosts/{id}", s.deleteHost)
 	mux.HandleFunc("DELETE /api/hosts/{id}/hostkey", s.forgetHostKey)
 	mux.HandleFunc("PUT /api/hosts/{id}/folder", s.moveHost)
+	mux.HandleFunc("PUT /api/hosts/{id}/tags", s.tagHost)
 	mux.HandleFunc("GET /api/hosts/{id}/monitor", s.sysMonitor)
 	mux.HandleFunc("GET /api/hosts/{id}/sysinfo", s.sysInfo)
 	mux.HandleFunc("POST /api/folders", s.saveFolder)

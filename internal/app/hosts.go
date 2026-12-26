@@ -21,35 +21,36 @@ const (
 )
 
 type Host struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	FolderID    int64  `json:"folder_id"`
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	User        string `json:"user"`
-	Auth        string `json:"auth"`
-	KeyID       int64  `json:"key_id"`
-	JumpID      int64  `json:"jump_id"`   // 经过另一台服务器（SSH）
-	ProxyID     int64  `json:"proxy_id"`  // 经过代理；和 JumpID 只能有一个
-	Direct      bool   `json:"direct"`    // 始终直连；三个都没有 = 自动（傻瓜跳板）
-	Agent       bool   `json:"agent"`     // 绑定了 agent
-	AgentDir    string `json:"agent_dir"` // 母目录下的文件夹名，第一次用时定下来
-	Note        string `json:"note"`
-	Created     int64  `json:"created"`
-	LastUsed    int64  `json:"last_used"`
-	HasPassword bool   `json:"has_password"`
-	Connected   bool   `json:"connected"`
-	Fingerprint string `json:"fingerprint"`
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	FolderID    int64   `json:"folder_id"`
+	Host        string  `json:"host"`
+	Port        int     `json:"port"`
+	User        string  `json:"user"`
+	Auth        string  `json:"auth"`
+	KeyID       int64   `json:"key_id"`
+	JumpID      int64   `json:"jump_id"`   // 经过另一台服务器（SSH）
+	ProxyID     int64   `json:"proxy_id"`  // 经过代理；和 JumpID 只能有一个
+	Direct      bool    `json:"direct"`    // 始终直连；三个都没有 = 自动（傻瓜跳板）
+	Agent       bool    `json:"agent"`     // 绑定了 agent
+	AgentDir    string  `json:"agent_dir"` // 母目录下的文件夹名，第一次用时定下来
+	Tags        tagList `json:"tags"`
+	Note        string  `json:"note"`
+	Created     int64   `json:"created"`
+	LastUsed    int64   `json:"last_used"`
+	HasPassword bool    `json:"has_password"`
+	Connected   bool    `json:"connected"`
+	Fingerprint string  `json:"fingerprint"`
 
 	password string
 }
 
-const hostCols = `id, name, folder_id, host, port, user, auth, password, key_id, jump_id, proxy_id, direct, agent, agent_dir, note, created, last_used`
+const hostCols = `id, name, folder_id, host, port, user, auth, password, key_id, jump_id, proxy_id, direct, agent, agent_dir, tags, note, created, last_used`
 
 func (s *Store) scanHost(sc interface{ Scan(...any) error }) (Host, error) {
 	var h Host
 	var enc []byte
-	err := sc.Scan(&h.ID, &h.Name, &h.FolderID, &h.Host, &h.Port, &h.User, &h.Auth, &enc, &h.KeyID, &h.JumpID, &h.ProxyID, &h.Direct, &h.Agent, &h.AgentDir, &h.Note, &h.Created, &h.LastUsed)
+	err := sc.Scan(&h.ID, &h.Name, &h.FolderID, &h.Host, &h.Port, &h.User, &h.Auth, &enc, &h.KeyID, &h.JumpID, &h.ProxyID, &h.Direct, &h.Agent, &h.AgentDir, &h.Tags, &h.Note, &h.Created, &h.LastUsed)
 	if err != nil {
 		return h, err
 	}
@@ -90,16 +91,16 @@ func (s *Store) SaveHost(h *Host) error {
 	}
 	if h.ID == 0 {
 		h.Created = time.Now().Unix()
-		res, err := s.db.Exec(`INSERT INTO hosts (name, folder_id, host, port, user, auth, password, key_id, jump_id, proxy_id, direct, agent, agent_dir, note, created)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, h.Name, h.FolderID, h.Host, h.Port, h.User, h.Auth, enc, h.KeyID, h.JumpID, h.ProxyID, h.Direct, h.Agent, h.AgentDir, h.Note, h.Created)
+		res, err := s.db.Exec(`INSERT INTO hosts (name, folder_id, host, port, user, auth, password, key_id, jump_id, proxy_id, direct, agent, agent_dir, tags, note, created)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, h.Name, h.FolderID, h.Host, h.Port, h.User, h.Auth, enc, h.KeyID, h.JumpID, h.ProxyID, h.Direct, h.Agent, h.AgentDir, h.Tags, h.Note, h.Created)
 		if err != nil {
 			return err
 		}
 		h.ID, err = res.LastInsertId()
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE hosts SET name=?, folder_id=?, host=?, port=?, user=?, auth=?, password=?, key_id=?, jump_id=?, proxy_id=?, direct=?, agent=?, agent_dir=?, note=? WHERE id=?`,
-		h.Name, h.FolderID, h.Host, h.Port, h.User, h.Auth, enc, h.KeyID, h.JumpID, h.ProxyID, h.Direct, h.Agent, h.AgentDir, h.Note, h.ID)
+	_, err = s.db.Exec(`UPDATE hosts SET name=?, folder_id=?, host=?, port=?, user=?, auth=?, password=?, key_id=?, jump_id=?, proxy_id=?, direct=?, agent=?, agent_dir=?, tags=?, note=? WHERE id=?`,
+		h.Name, h.FolderID, h.Host, h.Port, h.User, h.Auth, enc, h.KeyID, h.JumpID, h.ProxyID, h.Direct, h.Agent, h.AgentDir, h.Tags, h.Note, h.ID)
 	return err
 }
 
@@ -160,22 +161,23 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"hosts": hosts, "folders": folders})
 }
 
-// hostBody 是新建 / 修改 / 测试时浏览器发来的内容；password 不带 = 保留原来的。
+// hostBody 是新建 / 修改 / 测试时浏览器发来的内容；password、tags 不带 = 保留原来的。
 type hostBody struct {
-	ID       int64   `json:"id"`
-	Name     string  `json:"name"`
-	FolderID int64   `json:"folder_id"`
-	Host     string  `json:"host"`
-	Port     int     `json:"port"`
-	User     string  `json:"user"`
-	Auth     string  `json:"auth"`
-	Password *string `json:"password"`
-	KeyID    int64   `json:"key_id"`
-	JumpID   int64   `json:"jump_id"`
-	ProxyID  int64   `json:"proxy_id"`
-	Direct   bool    `json:"direct"`
-	Agent    bool    `json:"agent"`
-	Note     string  `json:"note"`
+	ID       int64    `json:"id"`
+	Name     string   `json:"name"`
+	FolderID int64    `json:"folder_id"`
+	Host     string   `json:"host"`
+	Port     int      `json:"port"`
+	User     string   `json:"user"`
+	Auth     string   `json:"auth"`
+	Password *string  `json:"password"`
+	KeyID    int64    `json:"key_id"`
+	JumpID   int64    `json:"jump_id"`
+	ProxyID  int64    `json:"proxy_id"`
+	Direct   bool     `json:"direct"`
+	Agent    bool     `json:"agent"`
+	Tags     *tagList `json:"tags"`
+	Note     string   `json:"note"`
 }
 
 // buildHost 检查 body 并套到 old（新建时是空的）上。
@@ -185,6 +187,9 @@ func (s *Server) buildHost(b hostBody, old Host) (Host, error) {
 	h.Name = truncRunes(strings.TrimSpace(b.Name), 60)
 	h.User = strings.TrimSpace(b.User)
 	h.Note = truncRunes(strings.TrimSpace(b.Note), 500)
+	if b.Tags != nil { // 还没刷新的网页不会带，保持原样
+		h.Tags = b.Tags.clean()
+	}
 	h.Port, h.Auth, h.KeyID, h.JumpID, h.ProxyID, h.FolderID = b.Port, b.Auth, b.KeyID, b.JumpID, b.ProxyID, b.FolderID
 	if h.Host == "" || strings.ContainsAny(h.Host, " \t\r\n/@") {
 		return h, errors.New("地址要填 IP 或域名")

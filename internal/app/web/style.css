@@ -460,7 +460,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 dialog.dialog input.mg-search { width: 210px; }
 .mg-tree { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 4px 6px; }
 .mg-row {
-  display: grid; grid-template-columns: minmax(200px, 1.5fr) minmax(110px, 1fr) 52px 80px minmax(60px, 1fr) 34px;
+  display: grid; grid-template-columns: minmax(190px, 1.5fr) minmax(110px, .8fr) 48px 64px minmax(90px, 1.6fr) 34px;
   align-items: center; gap: 0 10px; min-height: 30px; border-radius: 4px; user-select: none; cursor: default;
 }
 .mg-row:hover { background: var(--code-bg); }
@@ -470,6 +470,16 @@ dialog.dialog input.mg-search { width: 210px; }
 .mg-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mg-row[data-key^="f"] .mg-name { grid-column: 1 / -1; }
 .mg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-tags { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.mg-tags > .mg-text { flex: 0 1 auto; margin-inline-start: 4px; }
+.tag { --tag: oklch(48% .13 var(--hue)); flex: none; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--tag) 45%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--tag) 10%, transparent); color: var(--tag); font-size: 12px; line-height: 18px; }
+:root[data-theme="dark"] .tag { --tag: oklch(80% .1 var(--hue)); }
+.tag:hover { border-color: var(--tag); }
+.tag[aria-pressed="true"] { border-color: var(--tag); background: var(--tag); color: var(--panel); }
+.tag-add { flex: none; padding: 0 6px; border: none; background: none; color: var(--muted); font-size: 12px; line-height: 20px; opacity: 0; }
+.tag-add:hover { color: var(--accent); }
+.mg-row:hover .tag-add, .mg-row[aria-selected="true"] .tag-add { opacity: 1; }
+.tag-picks { display: flex; flex-wrap: wrap; gap: 5px; margin: -4px 0 10px; }
 .mg-twist { flex: none; width: 18px; padding: 0; border: none; background: none; color: var(--muted); line-height: 24px; text-align: center; }
 .mg-more { border: none; background: none; padding: 0; min-height: 24px; }
 .mg-more:hover { color: var(--accent); }

@@ -1,9 +1,10 @@
-import { h, mount, errorBox, loading } from '../lib/dom.js';
+import { h, mount, errorBox, loading, field } from '../lib/dom.js';
 import { get, post, put, del, isAbort } from '../lib/api.js';
-import { confirmDialog, promptDialog, copyText } from '../lib/dialog.js';
+import { openDialog, confirmDialog, promptDialog, copyText } from '../lib/dialog.js';
 import { openWindow } from '../lib/window.js';
 import { showMenu } from '../lib/menu.js';
-import { matchHost, openHostDialog } from '../lib/hostform.js';
+import { hostFilter, openHostDialog } from '../lib/hostform.js';
+import { tagChip, tagInput, parseTags, showTags } from '../lib/tags.js';
 import { mcpCodeDialog } from '../lib/mcpcode.js';
 
 // The connection manager: folders inside folders with the servers in them.
@@ -38,7 +39,7 @@ async function managerView(win, onConnect) {
 
   const msg = h('div');
   const tree = h('div', { class: 'mg-tree', role: 'tree', tabindex: '0', 'aria-label': '服务器' });
-  const search = h('input', { type: 'search', class: 'mg-search', placeholder: '搜索', 'aria-label': '搜索服务器', oninput: () => { render(); selectFirstHost(); } });
+  const search = h('input', { type: 'search', class: 'mg-search', placeholder: '搜索，或 #标签', 'aria-label': '搜索服务器', oninput: () => { render(); selectFirstHost(); } });
   const closeAfter = h('input', {
     type: 'checkbox', checked: localStorage.getItem(CLOSE_KEY) !== '0',
     onchange: () => localStorage.setItem(CLOSE_KEY, closeAfter.checked ? '1' : '0'),
@@ -134,6 +135,39 @@ async function managerView(win, onConnect) {
     });
   }
 
+  function editTags(x) {
+    const d = openDialog({ title: `标签 - ${x.name}`, icon: '🏷️' });
+    const tags = tagInput(x.tags, hosts);
+    const err = h('div');
+    const ok = h('button', { type: 'submit', class: 'primary' }, '保存');
+    mount(d.body, h('form', {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        ok.disabled = true;
+        try {
+          const r = await put(`hosts/${x.id}/tags`, { tags: tags.value() });
+          d.close();
+          window.dispatchEvent(new CustomEvent('hostsaved', { detail: { ...x, ...r } }));
+        } catch (e2) {
+          ok.disabled = false;
+          mount(err, errorBox(e2));
+        }
+      },
+    },
+    field('标签', tags.input), tags.picks, err,
+    h('div', { class: 'toolbar end' }, h('button', { type: 'button', onclick: d.close }, '取消'), ok)));
+    tags.input.focus();
+    tags.input.setSelectionRange(tags.input.value.length, tags.input.value.length);
+  }
+
+  // filterTag adds a tag to the search, or takes it out again.
+  function filterTag(tag) {
+    const words = search.value.trim().split(/\s+/).filter(Boolean);
+    const rest = words.filter((w) => w.toLowerCase() !== `#${tag}`.toLowerCase());
+    search.value = (rest.length < words.length ? rest : [...words, `#${tag}`]).join(' ');
+    render();
+  }
+
   function forgetKey(x) {
     confirmDialog({
       title: '忘记指纹',
@@ -155,6 +189,7 @@ async function managerView(win, onConnect) {
     showMenu(ev, x ? [
       ['连接', () => connect(x)],
       ['编辑', () => editHost(x)],
+      ['标签…', () => editTags(x)],
       ['复制一份', () => editHost(x, true)],
       ['复制地址', () => copyText(x.host).catch(fail)],
       ['复制 MCP 口令…', () => mcpCodeDialog({ host_id: x.id }, x.name).catch(fail)],
@@ -284,10 +319,16 @@ async function managerView(win, onConnect) {
     return r;
   }
 
+  // the tags the search asks for
+  let asked = new Set();
+
   const hostRow = (x, depth) => row(`h${x.id}`, depth,
     [h('span', { class: `term-dot ${x.connected ? 'on' : ''}`, title: x.connected ? '已连接' : '未连接' }), h('span', { class: 'mg-text' }, x.name)],
     [h('span', { class: 'mg-text', title: x.host }, x.host), h('span', null, x.port), h('span', { class: 'mg-text' }, x.user),
-      h('span', { class: 'mg-text muted', title: x.note }, x.note),
+      h('span', { class: 'mg-tags', title: [showTags(x.tags), x.note].filter(Boolean).join('\n') || null },
+        x.tags.map((t) => tagChip(t, { tabindex: '-1', 'aria-pressed': String(asked.has(t.toLowerCase())), onclick: () => filterTag(t) })),
+        x.note ? h('span', { class: 'mg-text muted' }, x.note) : null,
+        h('button', { type: 'button', class: 'tag-add', tabindex: '-1', 'aria-label': `${x.name} 的标签`, onclick: () => editTags(x) }, x.tags.length ? '✎' : '＋ 标签')),
       h('button', { type: 'button', class: 'mg-more', tabindex: '-1', 'aria-label': `${x.name} 的更多操作`, onclick: (ev) => menu(ev, `h${x.id}`) }, '⋯')]);
 
   function render() {
@@ -296,6 +337,8 @@ async function managerView(win, onConnect) {
       btn.title = folders.length ? text : `${text}（还没有文件夹）`;
     }
     const text = search.value.trim();
+    const match = hostFilter(hosts, text);
+    asked = new Set(text.split(/\s+/).filter((w) => w[0] === '#').flatMap(parseTags).map((t) => t.toLowerCase()));
     const known = new Set(folders.map((f) => f.id));
     const parentOf = (id) => (known.has(id) ? id : 0);
     // walk adds a folder's rows to out and reports whether it holds a match
@@ -310,7 +353,7 @@ async function managerView(win, onConnect) {
         out.push(row(`f${f.id}`, depth, ['📁 ', h('span', { class: 'mg-text' }, f.name)], null, { folder: true, open }));
         if (open) out.push(...inside);
       }
-      for (const x of hosts.filter((y) => parentOf(y.folder_id) === parentId && (!text || matchHost(y, text))).sort(byName)) {
+      for (const x of hosts.filter((y) => parentOf(y.folder_id) === parentId && match(y)).sort(byName)) {
         any = true;
         out.push(hostRow(x, depth));
       }

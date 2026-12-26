@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS proxies (
 // migrateHosts 给旧库的 hosts 加上后来才有的列。
 func migrateHosts(db *sql.DB) error {
 	for _, c := range [][2]string{{"proxy_id", "INTEGER NOT NULL DEFAULT 0"}, {"direct", "INTEGER NOT NULL DEFAULT 0"},
-		{"agent", "INTEGER NOT NULL DEFAULT 0"}, {"agent_dir", "TEXT NOT NULL DEFAULT ''"}} {
+		{"agent", "INTEGER NOT NULL DEFAULT 0"}, {"agent_dir", "TEXT NOT NULL DEFAULT ''"}, {"tags", "TEXT NOT NULL DEFAULT ''"}} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = ?`, c[0]).Scan(&n); err != nil {
 			return err
