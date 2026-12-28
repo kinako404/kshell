@@ -17,6 +17,7 @@ step "systemd 安装（脚本从管道进来）"
 sudo KSHELL_MODE=systemd KSHELL_ADDR=127.0.0.1:8096 KSHELL_PASSWORD=first-pass-1 bash < install.sh
 systemctl is-active kshell
 (cd / && curl -fsSL https://omp.sh/install | sudo -u kshell -H sh)
+PASSWORD=first-pass-1 node .github/scripts/e2e.mjs security
 PASSWORD=first-pass-1 node .github/scripts/e2e.mjs create
 
 step "换成 docker，数据和密码保留"

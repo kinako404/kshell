@@ -3,7 +3,8 @@ import { h, mount } from './dom.js';
 // createDirTree is the folder tree under the file list: folders only, one
 // level fetched at a time. list(path) resolves to that folder's subfolders
 // as [{name, link}]; onOpen(path) runs when a folder is clicked and
-// onMenu(ev, path) when it is right-clicked.
+// onMenu(ev, path) when it is right-clicked. onDrag(ev, path) runs when one
+// starts being dragged, onDragEnd() after it.
 
 export const join = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
 export const parent = (dir) => (dir === '/' ? '/' : dir.replace(/\/[^/]*$/, '') || '/');
@@ -19,7 +20,7 @@ function ancestors(path) {
   return out;
 }
 
-export function createDirTree({ list, onOpen, onMenu }) {
+export function createDirTree({ list, onOpen, onMenu, onDrag, onDragEnd }) {
   // nodes keeps every folder seen so far, so a folder stays expanded after
   // its parent is collapsed or reloaded.
   const nodes = new Map();
@@ -71,6 +72,10 @@ export function createDirTree({ list, onOpen, onMenu }) {
       role: 'treeitem',
       'aria-expanded': leaf ? null : String(n.open),
       title: n.path,
+      'data-dir': n.path,
+      draggable: onDrag && n.path !== '/' ? 'true' : null,
+      ondragstart: (ev) => onDrag(ev, n.path),
+      ondragend: onDragEnd,
       oncontextmenu: onMenu ? (ev) => onMenu(ev, n.path) : null,
     },
     h('button', {
@@ -121,6 +126,12 @@ export function createDirTree({ list, onOpen, onMenu }) {
     render();
   }
 
+  // expand opens path if it is closed.
+  function expand(path) {
+    const n = node(path);
+    if (!n.open && !(n.kids && !n.kids.length)) toggle(n);
+  }
+
   // reveal marks path as the current folder and expands down to it. dirs,
   // when given, are path's subfolders (the file list has just loaded them).
   async function reveal(path, dirs) {
@@ -148,5 +159,5 @@ export function createDirTree({ list, onOpen, onMenu }) {
     render();
   }
 
-  return { el, reveal, refresh, showCurrent };
+  return { el, reveal, refresh, expand, showCurrent };
 }

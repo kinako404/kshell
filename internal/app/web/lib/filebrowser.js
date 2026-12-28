@@ -12,7 +12,9 @@ import { openPermDialog, octal, rwx } from './perms.js';
 // open it, double-click a picture or video to view it and any other file to
 // edit it as text in a window, right-click for the rest (download, edit in a
 // new tab, permissions, delete, copy the path, cd the terminal there). Files
-// dropped on it or picked with 上传 go to the current folder.
+// dropped on it or picked with 上传 go to the current folder. Entries are
+// picked with a click (Ctrl and Shift for several) and moved by dragging them
+// onto a folder in the list or the tree.
 //
 // There is a folder tree for jumping around, which follows the list. When
 // the browser is tall (beside the terminal) the tree sits below the list,
@@ -25,6 +27,13 @@ import { openPermDialog, octal, rwx } from './perms.js';
 // whether it is hidden (below the list), and its width (beside the list),
 // shared by every file browser.
 const TREE_KEY = 'kshell.fileTree';
+
+// DRAG marks a drag of entries started on this page; dragging is what it
+// carries: {owner, paths, folder}, owner being the browser it started in. It
+// can outlive the drag: no dragend comes when the tree is redrawn meanwhile.
+const DRAG = `application/x-kshell-${Math.random().toString(36).slice(2)}`;
+let dragging = null;
+const EXPAND_MS = 700;
 
 function treePrefs() {
   let p = null;
@@ -68,6 +77,8 @@ function icon(e) {
   return '📄';
 }
 
+const several = (ev) => ev.ctrlKey || ev.metaKey || ev.shiftKey;
+
 export function createFileBrowser(hostId, opts = {}) {
   let cwd = '';
   let entries = [];
@@ -79,6 +90,10 @@ export function createFileBrowser(hostId, opts = {}) {
   // left is dropped.
   let loadSeq = 0;
   let wide = false;
+  // picked are the names selected in the list; anchor is where a Shift
+  // selection starts.
+  let picked = new Set();
+  let anchor = '';
   const pathInput = h('input', { class: 'mono fb-path', spellcheck: 'false', title: '输入路径后回车；点一下全选，方便复制或整段换掉' });
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
   const status = h('div', { class: 'fb-status' });
@@ -106,6 +121,8 @@ export function createFileBrowser(hostId, opts = {}) {
       ['-'],
       ['刷新这一层', () => tree.refresh(p)],
     ]),
+    onDrag: (ev, p) => startDrag(ev, [p], true),
+    onDragEnd: () => endDrag(),
   });
   const prefs = treePrefs();
   const treeToggle = h('button', { type: 'button', class: 'link small', onclick: () => { prefs.hidden = !prefs.hidden; applyTree(true); } });
@@ -233,6 +250,102 @@ export function createFileBrowser(hostId, opts = {}) {
     });
   }
 
+  const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
+  const within = (p, dir) => p === dir || p.startsWith(dir + '/');
+
+  // moveInto moves paths into folder to. Folders ask first: one slip in the
+  // tree could move a system folder.
+  async function moveInto({ paths, folder }, to) {
+    const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} 项`;
+    const editing = [...docs.keys()].find((p) => paths.some((from) => within(p, from)));
+    if (editing) {
+      setStatus(errorBox({ message: `${baseName(editing)} 正在编辑，先关闭编辑窗口再移动` }));
+      return;
+    }
+    if (folder && !(await ask({ title: '移动文件夹', message: `把 ${paths.length === 1 ? paths[0] : what} 移动到 ${to}？`, confirmText: '移动' }))) return;
+    const send = (overwrite) => post(`files/${hostId}/move`, { from: paths, to, overwrite });
+    setStatus(`正在移动 ${what} 到 ${to}…`);
+    let result;
+    let next = cwd;
+    try {
+      try {
+        await send(false);
+      } catch (err) {
+        if (err.code !== 'EXISTS') throw err;
+        if (!(await ask({ title: '移动', message: `${err.message}，要覆盖吗？`, confirmText: '覆盖', danger: true }))) {
+          setStatus('已取消移动');
+          return;
+        }
+        await send(true);
+      }
+      result = `已移动 ${what} 到 ${to}`;
+      const moved = paths.find((p) => within(cwd, p));
+      if (moved) next = join(to, baseName(moved)) + cwd.slice(moved.length);
+    } catch (err) {
+      result = errorBox(err);
+    }
+    await load(next);
+    for (const p of new Set([to, ...paths.map(parent)])) if (p !== cwd) tree.refresh(p);
+    setStatus(result);
+  }
+
+  function startDrag(ev, paths, folder) {
+    dragging = { owner: el, paths, folder };
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData(DRAG, '');
+  }
+
+  function endDrag() {
+    dragging = null;
+    markDrop(null);
+  }
+
+  // dropTarget is the folder a drop at ev would move to and the row showing
+  // it, or null where it would change nothing or put a folder inside itself.
+  function dropTarget(ev) {
+    if (!dragging || dragging.owner !== el || !ev.dataTransfer.types.includes(DRAG)) return null;
+    const over = ev.target.closest('[data-dir]') || (listWrap.contains(ev.target) ? listWrap : null);
+    if (!over) return null;
+    const dir = over === listWrap ? cwd : over.dataset.dir;
+    return dragging.paths.some((p) => parent(p) === dir || within(dir, p)) ? null : { over, dir };
+  }
+
+  let marked = null;
+  let expandTimer = 0;
+  function markDrop(t) {
+    if ((t && t.over) === (marked && marked.over)) return;
+    clearTimeout(expandTimer);
+    if (marked) marked.over.classList.remove('drop');
+    marked = t;
+    if (!t) {
+      showSummary();
+      return;
+    }
+    t.over.classList.add('drop');
+    setStatus(`松开移动${dragging.paths.length > 1 ? ` ${dragging.paths.length} 项` : ''}到 ${t.dir}`);
+    if (tree.el.contains(t.over)) expandTimer = setTimeout(() => tree.expand(t.dir), EXPAND_MS);
+  }
+
+  // showPicked marks the rows without redrawing, so a double-click still
+  // lands on the row the first click hit.
+  function showPicked() {
+    for (const r of tbody.querySelectorAll('[data-name]')) r.classList.toggle('picked', picked.has(r.dataset.name));
+  }
+
+  function pick(name, ev) {
+    const names = entries.map((e) => e.name);
+    const from = names.indexOf(anchor);
+    if (ev && ev.shiftKey && from >= 0) {
+      const at = names.indexOf(name);
+      picked = new Set(names.slice(Math.min(from, at), Math.max(from, at) + 1));
+    } else {
+      if (!(ev && (ev.ctrlKey || ev.metaKey))) picked = new Set([name]);
+      else if (!picked.delete(name)) picked.add(name);
+      anchor = name;
+    }
+    showPicked();
+  }
+
   const createItems = () => [['新建文件夹', () => create('mkdir', '新建文件夹')], ['新建文件', () => create('touch', '新建文件')]];
 
   function openEditor(e) {
@@ -353,27 +466,45 @@ export function createFileBrowser(hostId, opts = {}) {
     }
   }
 
+  function showSummary() {
+    const files = entries.filter((e) => !e.dir).length;
+    setStatus(`${entries.length - files} 个文件夹，${files} 个文件 · 双击打开（图片 / 视频查看，其它当文本编辑），Ctrl / Shift 多选，拖到文件夹里移动，右键看更多操作`);
+  }
+
   function render() {
     pathInput.value = cwd;
-    mount(tbody, cwd !== '/' ? h('tr', { class: 'fb-row', ondblclick: () => load(parent(cwd)) },
+    picked = new Set(entries.map((e) => e.name).filter((n) => picked.has(n)));
+    mount(tbody, cwd !== '/' ? h('tr', { class: 'fb-row', 'data-dir': parent(cwd), ondblclick: () => load(parent(cwd)) },
       h('td', { colspan: '3' }, h('button', { type: 'button', class: 'link fb-name', onclick: () => load(parent(cwd)) }, '📁 ..'))) : null,
     entries.map((e) => h('tr', {
-      class: 'fb-row' + (e.name.startsWith('.') ? ' fb-hidden' : ''),
+      class: 'fb-row' + (e.name.startsWith('.') ? ' fb-hidden' : '') + (picked.has(e.name) ? ' picked' : ''),
+      'data-name': e.name,
+      'data-dir': e.dir ? join(cwd, e.name) : null,
+      draggable: 'true',
+      ondragstart: (ev) => {
+        if (!picked.has(e.name)) pick(e.name);
+        const all = entries.filter((x) => picked.has(x.name));
+        startDrag(ev, all.map((x) => join(cwd, x.name)), all.some((x) => x.dir));
+      },
+      ondragend: endDrag,
+      onclick: (ev) => { if (!ev.target.closest('button') || several(ev)) pick(e.name, ev); },
       title: `${e.mode}${e.broken ? '' : ' · ' + octal(e.perm)}${e.link ? ' · 链接' : ''}${e.broken ? '（目标不存在）' : ''}`,
       ondblclick: () => {
         if (e.dir) load(join(cwd, e.name));
         else if (mediaKind(e.name)) view(e);
         else openDoc(e);
       },
-      oncontextmenu: (ev) => menuFor(ev, e),
+      oncontextmenu: (ev) => {
+        pick(e.name);
+        menuFor(ev, e);
+      },
     },
     h('td', null, e.dir
-      ? h('button', { type: 'button', class: 'link fb-name dir', onclick: () => load(join(cwd, e.name)) }, `${icon(e)} ${e.name}${e.link ? ' ↪' : ''}`)
+      ? h('button', { type: 'button', class: 'link fb-name dir', onclick: (ev) => { if (!several(ev)) load(join(cwd, e.name)); } }, `${icon(e)} ${e.name}${e.link ? ' ↪' : ''}`)
       : h('span', { class: 'fb-name' }, `${icon(e)} ${e.name}${e.link ? ' ↪' : ''}`)),
     h('td', { class: 'num' }, e.dir ? '' : fmtBytes(e.size)),
     h('td', { class: 'num' }, fmtClock(e.mtime)))));
-    const files = entries.filter((e) => !e.dir).length;
-    setStatus(`${entries.length - files} 个文件夹，${files} 个文件 · 双击打开（图片 / 视频查看，其它当文本编辑），右键看更多操作`);
+    showSummary();
   }
 
   function load(p) {
@@ -397,6 +528,7 @@ export function createFileBrowser(hostId, opts = {}) {
       const res = await get(`files/${hostId}/list${p ? '?path=' + encodeURIComponent(p) : ''}`);
       if (seq !== loadSeq) return;
       const changed = res.path !== cwd;
+      if (changed) picked.clear();
       cwd = res.path;
       entries = res.entries;
       render();
@@ -480,6 +612,29 @@ export function createFileBrowser(hostId, opts = {}) {
     if (ev.target.closest('tr.fb-row')) return;
     menuFor(ev, null);
   });
+  listWrap.addEventListener('click', (ev) => {
+    if (ev.target.closest('tr')) return;
+    picked.clear();
+    showPicked();
+  });
+  main.addEventListener('dragover', (ev) => {
+    const t = dropTarget(ev);
+    if (t) {
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+    }
+    markDrop(t);
+  });
+  main.addEventListener('dragleave', (ev) => { if (!main.contains(ev.relatedTarget)) markDrop(null); });
+  main.addEventListener('drop', (ev) => {
+    const t = dropTarget(ev);
+    const what = dragging;
+    markDrop(null);
+    if (!t) return;
+    ev.preventDefault();
+    dragging = null;
+    moveInto(what, t.dir);
+  });
   let dragDepth = 0;
   el.addEventListener('dragenter', (e) => {
     if (!e.dataTransfer.types.includes('Files')) return;
@@ -490,11 +645,13 @@ export function createFileBrowser(hostId, opts = {}) {
   el.addEventListener('dragover', (e) => {
     if (e.dataTransfer.types.includes('Files')) e.preventDefault();
   });
-  el.addEventListener('dragleave', () => {
+  el.addEventListener('dragleave', (e) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (!dragDepth) el.classList.remove('fb-drop');
   });
   el.addEventListener('drop', (e) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     dragDepth = 0;
     el.classList.remove('fb-drop');

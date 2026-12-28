@@ -27,7 +27,8 @@ export function setting(label, control, hint, unit) {
   if (hint) control.setAttribute('aria-describedby', `${id}-hint`);
   return h('div', { class: 'set-line' },
     h('div', { class: 'set-label' },
-      group ? h('span', { id }, label) : h('label', { for: id }, label),
+      control.tagName === 'BUTTON' ? h('span', null, label)
+        : group ? h('span', { id }, label) : h('label', { for: id }, label),
       hint ? h('p', { class: 'hint', id: `${id}-hint` }, hint) : null),
     h('div', { class: 'set-ctl' }, control, unit ? h('span', null, unit) : null));
 }

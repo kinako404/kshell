@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -134,6 +136,165 @@ func (s *Server) renameFile(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("服务器 %d 改名 %s → %s", id, from, to)
 	writeJSON(w, map[string]string{"path": to})
+}
+
+const moveMax = 1000
+
+// moveFiles 把几个文件或文件夹移进文件夹 to。先查完重名再动手；重名的文件带 overwrite 才覆盖，
+// 文件夹重名一律拒绝，不合并。
+func (s *Server) moveFiles(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		From      []string `json:"from"`
+		To        string   `json:"to"`
+		Overwrite bool     `json:"overwrite"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	bad := func(msg string) { writeError(w, http.StatusBadRequest, "BAD_REQUEST", msg) }
+	if len(body.From) == 0 || len(body.From) > moveMax {
+		bad(fmt.Sprintf("一次可以移动 1–%d 项", moveMax))
+		return
+	}
+	// 名字首尾可能有空格，不能用 cleanRemote
+	for _, p := range append([]string{body.To}, body.From...) {
+		if !strings.HasPrefix(p, "/") {
+			bad("路径要以 / 开头")
+			return
+		}
+	}
+	c, release, err := s.sftpLease(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "SSH", err.Error())
+		return
+	}
+	defer release()
+	to, err := c.RealPath(path.Clean(body.To))
+	if err != nil {
+		s.fileErr(w, err)
+		return
+	}
+	if st, err := c.Stat(to); err != nil {
+		s.fileErr(w, err)
+		return
+	} else if !st.IsDir() {
+		bad("只能移动到文件夹里")
+		return
+	}
+
+	type move struct {
+		from, to string
+		replace  bool
+	}
+	var moves []move
+	var files, dirs []string
+	parents := map[string]string{}
+	seen := map[string]bool{}
+	for _, p := range body.From {
+		p = path.Clean(p)
+		if p == "/" {
+			bad("不能移动根目录")
+			return
+		}
+		dir, name := path.Dir(p), path.Base(p)
+		if _, ok := parents[dir]; !ok {
+			if parents[dir], err = c.RealPath(dir); err != nil {
+				s.fileErr(w, err)
+				return
+			}
+		}
+		from, dest := path.Join(parents[dir], name), path.Join(to, name)
+		if from == dest {
+			bad(name + " 已经在这个文件夹里")
+			return
+		}
+		if seen[dest] {
+			bad("选中的项目里有重名的 " + name)
+			return
+		}
+		seen[dest] = true
+		if to == from || strings.HasPrefix(to, from+"/") {
+			bad("不能把 " + name + " 移动到它自己里面")
+			return
+		}
+		src, err := c.Lstat(from)
+		if err != nil {
+			s.fileErr(w, err)
+			return
+		}
+		m := move{from: from, to: dest}
+		if old, err := c.Lstat(dest); err == nil {
+			m.replace = true
+			// 指向文件夹的链接也算文件夹，mv 会移进它里面
+			target, err := c.Stat(dest)
+			if src.IsDir() || old.IsDir() || err == nil && target.IsDir() {
+				dirs = append(dirs, name)
+			} else {
+				files = append(files, name)
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			s.fileErr(w, err)
+			return
+		}
+		moves = append(moves, m)
+	}
+	if len(dirs) > 0 {
+		writeError(w, http.StatusConflict, "EXISTS_DIR", to+" 里已经有 "+someNames(dirs)+"，文件夹重名不能覆盖，先改名")
+		return
+	}
+	if len(files) > 0 && !body.Overwrite {
+		writeError(w, http.StatusConflict, "EXISTS", to+" 里已经有 "+someNames(files))
+		return
+	}
+
+	for i, m := range moves {
+		rename := c.Rename
+		if m.replace {
+			rename = c.PosixRename
+		}
+		if rename(m.from, m.to) != nil {
+			err = s.moveByShell(r.Context(), id, m.from, m.to, m.replace)
+			if _, left := c.Lstat(m.from); err == nil && left == nil {
+				err = errors.New("没有移动，目标位置可能刚出现了同名文件")
+			}
+		}
+		if err != nil {
+			msg := path.Base(m.from) + " 移动失败：" + err.Error()
+			if i > 0 {
+				msg = fmt.Sprintf("已移动 %d 项，%s", i, msg)
+			}
+			writeError(w, http.StatusBadGateway, "FILE", msg)
+			return
+		}
+		log.Printf("服务器 %d 移动 %s → %s", id, m.from, m.to)
+	}
+	writeJSON(w, map[string]any{"path": to, "moved": len(moves)})
+}
+
+func someNames(names []string) string {
+	if len(names) > 3 {
+		return fmt.Sprintf("%s 等 %d 项", strings.Join(names[:3], "、"), len(names))
+	}
+	return strings.Join(names, "、")
+}
+
+// moveByShell 用 mv 移动：SFTP 的改名跨不了磁盘。
+func (s *Server) moveByShell(ctx context.Context, id int64, from, to string, replace bool) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
+	defer cancel()
+	opt := "-n"
+	if replace {
+		opt = "-f"
+	}
+	_, errOut, err := s.runOn(ctx, id, "mv "+opt+" -- "+shellQuote(from)+" "+shellQuote(to), nil)
+	if msg := firstLine(errOut); err != nil && msg != "" {
+		return errors.New(msg)
+	}
+	return err
 }
 
 // removeTree 删除整个文件夹。用 rm 而不是逐个 SFTP 删除，文件多时快得多；rm 不跟随链接。

@@ -1,13 +1,13 @@
 import { h, mount, errorBox, field, loading } from '../lib/dom.js';
-import { get, post, put, isAbort } from '../lib/api.js';
+import { get, updateSecurity, put, isAbort } from '../lib/api.js';
+import { codeInput } from './login.js';
+import { securityPage, devicesPage } from './security.js';
 import { prefs, loadPrefs, setPrefs } from '../lib/prefs.js';
 import { setting, toggle, choice } from '../lib/setting.js';
 import { autoRoutePage } from './autoroute.js';
 import { mcpPage } from './mcp.js';
 
-// Settings: the kinds on the left, one page of them on the right. A page is
-// built the first time it is opened and kept, so nothing half done on it is
-// lost by looking at another.
+// Keep unfinished edits when switching pages, except for login credentials and device data.
 
 const PAGE_KEY = 'kshell.settingsPage';
 const THEMES = [['system', '跟随系统'], ['dark', '黑色'], ['light', '白色']];
@@ -17,7 +17,9 @@ const PAGES = [
   { id: 'route', icon: '🧭', name: '傻瓜跳板', view: autoRoutePage },
   { id: 'agent', icon: '🤖', name: 'Agent', view: agentPage },
   { id: 'mcp', icon: '🔌', name: 'MCP', view: mcpPage },
-  { id: 'password', icon: '🔒', name: '登录密码', view: passwordPage },
+  { id: 'security', icon: '🛡️', name: '登录安全', view: securityPage, fresh: true },
+  { id: 'devices', icon: '💻', name: '登录设备', view: devicesPage, fresh: true },
+  { id: 'password', icon: '🔒', name: '登录密码', view: passwordPage, fresh: true },
 ];
 
 export async function settingsView(ctx) {
@@ -45,7 +47,13 @@ export async function settingsView(ctx) {
       tabs[i].setAttribute('aria-selected', String(on));
       tabs[i].tabIndex = on ? 0 : -1;
       panels[i].hidden = !on;
-      if (!on) return;
+      if (!on) {
+        if (x.fresh) {
+          built.delete(x);
+          mount(panels[i]);
+        }
+        return;
+      }
       if (!built.has(p)) {
         const body = h('div', { class: 'set-body' });
         mount(panels[i], h('h3', null, p.name), body);
@@ -162,7 +170,9 @@ async function agentForm(signal) {
   msg);
 }
 
-function passwordPage() {
+async function passwordPage(signal) {
+  const { totp } = await get('security', signal);
+  const code = totp ? codeInput() : null;
   const input = (complete) => h('input', { type: 'password', required: true, autocomplete: complete });
   const current = input('current-password');
   const next = input('new-password');
@@ -179,7 +189,7 @@ function passwordPage() {
       }
       ok.disabled = true;
       try {
-        await post('settings/password', { current: current.value, new: next.value });
+        await updateSecurity('settings/password', { current: current.value, new: next.value, code: code?.value.trim() });
         form.reset();
         mount(msg, h('div', { class: 'notice' }, '密码已修改，其它地方的登录都已失效。'));
       } catch (err) {
@@ -188,6 +198,7 @@ function passwordPage() {
         ok.disabled = false;
       }
     },
-  }, field('当前密码', current), field('新密码', next, '至少 8 个字符'), field('再输入一次', again), msg, ok);
+  }, field('当前密码', current), field('新密码', next, '8–128 个字符'), field('再输入一次', again),
+  code && field('验证码或恢复码', code), msg, ok);
   return form;
 }

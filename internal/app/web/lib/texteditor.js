@@ -13,6 +13,15 @@ import { loadCM, createState, diffView, guessLanguage, keyLabel, languageExt } f
 
 export const TEXT_LIMIT = 5 << 20;
 
+const drafts = new Map();
+const editors = new Set();
+
+export function suspendEditors(expired) {
+  drafts.clear();
+  if (expired) for (const keep of editors) keep();
+  return drafts.size;
+}
+
 const PREFS_KEY = 'kshell.editor';
 const ENCODINGS = [['utf-8', 'UTF-8'], ['utf-8-bom', 'UTF-8 BOM'], ['gb18030', 'GBK / GB18030'], ['iso-8859-1', 'ISO-8859-1']];
 const EOLS = { '\n': 'Unix (LF)', '\r\n': 'Windows (CRLF)' };
@@ -50,7 +59,12 @@ export function createTextEditor(hostId, path, { onState, signal } = {}) {
   let encoding = 'utf-8';
   let saved = null;
 
-  const dirty = () => Boolean(view) && (!view.state.doc.eq(saved.doc) || eol !== saved.eol || encoding !== saved.encoding);
+  const dirty = () => Boolean(view && saved) && (!view.state.doc.eq(saved.doc) || eol !== saved.eol || encoding !== saved.encoding);
+  const draftKey = `${hostId}:${path}`;
+  const keep = () => {
+    if (dirty()) drafts.set(draftKey, { doc: view.state.doc, mtime, eol, encoding });
+  };
+  editors.add(keep);
   const run = (cmd) => () => {
     if (!view) return;
     view.focus();
@@ -135,6 +149,16 @@ export function createTextEditor(hostId, path, { onState, signal } = {}) {
       info = `${fmtSize(r.size)}　${r.mode}`;
       mount(msg);
       await open(r.content);
+      const draft = drafts.get(draftKey);
+      if (draft) {
+        const restore = await ask({ title: '恢复未保存的修改', message: `${name} 在登录过期时有未保存的修改，恢复到编辑器中？`, confirmText: '恢复' });
+        if (restore && editors.has(keep)) {
+          ({ mtime, eol, encoding } = draft);
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: draft.doc } });
+          showState();
+        }
+        drafts.delete(draftKey);
+      }
       return null;
     } catch (err) {
       mount(msg, errorBox(err));
@@ -277,7 +301,7 @@ export function createTextEditor(hostId, path, { onState, signal } = {}) {
   return {
     el, path, name, load, save, dirty, onKey,
     focus: () => { if (view) view.focus(); },
-    destroy: () => { if (view) view.destroy(); },
+    destroy: () => { editors.delete(keep); if (view) view.destroy(); },
   };
 }
 

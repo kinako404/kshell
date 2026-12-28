@@ -240,7 +240,7 @@ func (s *Server) mcpFileSig(m mcpSettings, op, code, host, exp, remote string) s
 
 func (s *Server) mcpFileLink(r *http.Request, m mcpSettings, op string, codeID, hostID int64, remote string) string {
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if requestSource(r).Secure {
 		scheme = "https"
 	}
 	code, host, exp := strconv.FormatInt(codeID, 10), strconv.FormatInt(hostID, 10), strconv.FormatInt(time.Now().Add(mcpLinkKeep).Unix(), 10)

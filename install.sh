@@ -6,10 +6,12 @@
 #   sudo bash install.sh [install] [docker|systemd]   安装或升级（默认），不写方式就会问 / install or upgrade
 #   sudo bash install.sh upgrade                      只升级，配置不变 / upgrade, keep the settings
 #   sudo bash install.sh passwd                       改登录密码 / change the login password
+#   sudo bash install.sh unlock|reset-2fa|reset-access 本机恢复 / local recovery
 #   sudo bash install.sh uninstall [--purge]          卸载，--purge 连数据一起删 / remove (--purge also deletes data)
 #
 # 无人值守 / non-interactive:
-#   KSHELL_MODE=docker|systemd  KSHELL_ADDR=0.0.0.0:8096  KSHELL_PASSWORD=...  KSHELL_VERSION=v0.1.0
+#   KSHELL_MODE=docker|systemd  KSHELL_ADDR=127.0.0.1:8096  KSHELL_PASSWORD=...  KSHELL_VERSION=v0.1.0
+#   KSHELL_TRUST_PROXY=10.0.0.1,cloudflare  反向代理不在本机、或前面有 Cloudflare 时用 / proxy on another host, Cloudflare
 #   KSHELL_USER=kshell   systemd 方式用哪个用户运行 / the user the systemd service runs as
 
 set -euo pipefail
@@ -22,7 +24,7 @@ BIN="$BIN_DIR/kshell"
 ENV_FILE="/etc/kshell/kshell.env"
 DATA_DIR="/var/lib/kshell"
 UNIT="/etc/systemd/system/$NAME.service"
-DEFAULT_ADDR="0.0.0.0:8096"
+DEFAULT_ADDR="127.0.0.1:8096"
 
 if [ -t 1 ]; then
   C_OK=$'\033[32m' C_WARN=$'\033[33m' C_ERR=$'\033[31m' C_DIM=$'\033[2m' C_END=$'\033[0m'
@@ -72,6 +74,8 @@ env_get() { if [ -f "$ENV_FILE" ]; then sed -n "s/^$1=//p" "$ENV_FILE" | tail -n
 load_settings() {
   MODE="${1:-${KSHELL_MODE:-$(env_get KSHELL_MODE)}}"
   ADDR="${KSHELL_ADDR:-$(env_get KSHELL_ADDR)}"
+  TRUST_PROXY="${KSHELL_TRUST_PROXY:-$(env_get KSHELL_TRUST_PROXY)}"
+  case "$TRUST_PROXY" in *[!0-9A-Za-z.:/,]*) die "KSHELL_TRUST_PROXY 用逗号隔开，不要有空格 / comma separated, no spaces: $TRUST_PROXY" ;; esac
   RUN_USER="${KSHELL_USER:-$(env_get KSHELL_USER)}"
   RUN_USER="${RUN_USER:-kshell}"
 }
@@ -179,6 +183,7 @@ write_env() {
 # kshell settings, run install.sh upgrade after editing
 KSHELL_MODE=$MODE
 KSHELL_ADDR=$ADDR
+KSHELL_TRUST_PROXY=$TRUST_PROXY
 KSHELL_USER=$RUN_USER
 EOF
 }
@@ -195,7 +200,7 @@ Wants=network-online.target
 Type=simple
 User=$RUN_USER
 WorkingDirectory=$DATA_DIR
-ExecStart=$BIN -addr $ADDR -data $DATA_DIR
+ExecStart=$BIN -addr $ADDR -data $DATA_DIR${TRUST_PROXY:+ -trust-proxy $TRUST_PROXY}
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
@@ -250,7 +255,7 @@ start() {
     --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
     --log-opt max-size=10m --log-opt max-file=3 \
     -v "$DATA_DIR:/data" -v /etc/localtime:/etc/localtime:ro \
-    "$(image_ref)" -addr "$ADDR" >/dev/null
+    "$(image_ref)" -addr "$ADDR" ${TRUST_PROXY:+-trust-proxy "$TRUST_PROXY"} >/dev/null
 }
 
 logs_cmd() { if [ "$MODE" = docker ]; then echo "docker logs -f $NAME"; else echo "journalctl -u $NAME -f"; fi; }
@@ -372,9 +377,13 @@ main() {
     docker|systemd|systemctl) cmd_install "$cmd" ;;
     upgrade|update) cmd_upgrade ;;
     passwd|password) cmd_passwd ;;
+    unlock|reset-access|reset-2fa)
+      need_root; load_settings ""
+      [ -n "$MODE" ] || die "还没安装 / not installed"
+      cli "$cmd" ;;
     uninstall|remove) cmd_uninstall "${1:-}" ;;
-    -h|--help|help) sed -n '2,13p' "$0" 2>/dev/null || true ;;
-    *) die "不认识的命令 / unknown command: $cmd (install [docker|systemd] | upgrade | passwd | uninstall [--purge])" ;;
+    -h|--help|help) sed -n '2,15p' "$0" 2>/dev/null || true ;;
+    *) die "不认识的命令 / unknown command: $cmd (install [docker|systemd] | upgrade | passwd | unlock | reset-access | reset-2fa | uninstall [--purge])" ;;
   esac
 }
 

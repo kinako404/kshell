@@ -113,6 +113,17 @@ func (m *batchManager) fail(it *batchItem, why string) {
 	m.finish(it, itemFailed, why)
 }
 
+// 锁定后不再接收 omp 回报，让未完成的群发释放并发名额。
+func (m *batchManager) lockdown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range m.list {
+		for _, it := range b.Items {
+			m.finish(it, itemFailed, "紧急锁定，已停止派发和接收结果。已开始的任务可能仍在运行，请核对对话。")
+		}
+	}
+}
+
 // gone 在 omp 退出时调用。
 func (m *batchManager) gone(ts *termSession) {
 	m.mu.Lock()
@@ -168,6 +179,12 @@ func (s *Server) batchSend(w http.ResponseWriter, r *http.Request) {
 	}
 	m := s.batches
 	m.mu.Lock()
+	cfg, err := loginSettings(s.st.db)
+	if err != nil || !validSession(s.st.db, cfg, requestSource(r), sessionKey(r)) {
+		m.mu.Unlock()
+		signedOut(w)
+		return
+	}
 	m.last++
 	b := &batch{ID: m.last, Text: text, At: time.Now().UnixMilli()}
 	for _, h := range hosts {

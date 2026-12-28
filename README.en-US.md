@@ -25,7 +25,7 @@ sudo bash install.sh passwd
 sudo bash install.sh uninstall [--purge]
 ```
 
-For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (random when unset), `KSHELL_VERSION` and `KSHELL_USER` (the user the systemd service runs as).
+For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (random when unset), `KSHELL_VERSION`, `KSHELL_TRUST_PROXY` and `KSHELL_USER` (the user the systemd service runs as).
 
 ## Features
 
@@ -33,7 +33,7 @@ For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (ran
 - Automatic proxy by the server's country or continent
 - Tabbed terminals that survive page reloads and reconnect after drops
 - Load, CPU, memory, processes, traffic, latency, disks and optional GPU
-- File tree, upload, download, permissions, text editor, image and video preview
+- File tree, upload, download, drag to move, permissions, text editor, image and video preview
 - Quick commands and port forwarding (local, remote, SOCKS5)
 - Agents: a folder and any number of [omp](https://github.com/can1357/oh-my-pi) conversations per server, working in the terminal you are watching; one message to many servers
 - MCP: let Kimi Code, Claude Code, Codex or omp work on your servers from a pasted code, without addresses or passwords
@@ -62,7 +62,20 @@ Tools: `list_servers`, `run`, `terminal_read`, `terminal_type`, `upload` and `do
 ## Security
 
 - Server passwords and private keys are encrypted with AES-256-GCM in `kshell.db`; the key is `secret.key` next to it. Back up both, and keep both private.
-- kshell speaks plain http. On public networks listen on `127.0.0.1:8096` behind an HTTPS reverse proxy that passes `Host` and WebSocket upgrades (nginx example in the [Chinese README](README.md#安全)).
+- Upgrading from the old session format signs out existing browsers once. The installer defaults to `127.0.0.1:8096` for new installations. Upgrades reuse the saved address; use `sudo KSHELL_ADDR=127.0.0.1:8096 bash install.sh upgrade` to switch to loopback.
+- kshell serves HTTP. Terminate HTTPS on a local Caddy instance (or see the [nginx example](README.md#安全)):
+
+```caddyfile
+shell.example.com {
+    reverse_proxy 127.0.0.1:8096
+}
+```
+
+By default only loopback peers can supply `X-Forwarded-Proto` and the last IP in `X-Forwarded-For`. When the proxy runs on another host or sits behind Cloudflare, name it: `sudo KSHELL_ADDR=0.0.0.0:8096 KSHELL_TRUST_PROXY=10.0.0.1,cloudflare bash install.sh upgrade` (drop `cloudflare` if unused), and keep port 8096 off the public internet. Check the displayed IP and HTTPS status in Settings → 登录安全 before enabling the IP allowlist or HTTPS-only mode, especially behind a CDN. The allowlist covers web management. HTTPS-only also covers external MCP, with loopback access for internal agent calls.
+
+- 登录安全: bind a TOTP app and save the eight single-use recovery codes shown once. Use a fresh code for login, password changes and security policy updates. Default idle timeout: 30 minutes; absolute lifetime: 24 hours.
+- 登录设备: review recent events and revoke browser sessions. Signed-in pages show new login and rate limit notices. Revoking a session disconnects its SSH and Agent WebSockets; background jobs continue.
+- Emergency lockdown signs everyone out, blocks login and MCP/Agent requests and ends tracking for pending batches. Already-started tasks may continue; check their conversations after unlocking. On the server run `sudo bash install.sh unlock`. Use `reset-2fa` to remove TOTP and recovery codes, or `reset-access` to clear IP and HTTPS restrictions. Each command acts independently and signs out all sessions. For manual installs run `./kshell -data /path/to/data unlock` etc.
 - Automatic proxy selection sends server IPs to ip.sb or country.is.
 
 ## Build

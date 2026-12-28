@@ -16,7 +16,9 @@ export function isAbort(err) {
   return err && err.name === 'AbortError';
 }
 
-let session = { logged_in: false, password_set: false };
+let session = { logged_in: false };
+let version = 0;
+let rotating = false;
 const listeners = new Set();
 
 export function currentSession() {
@@ -35,6 +37,7 @@ function setSession(next) {
 }
 
 async function request(method, path, { body, signal } = {}) {
+  const sent = version;
   const headers = { Accept: 'application/json', 'X-Requested-With': 'kshell' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
@@ -62,7 +65,9 @@ async function request(method, path, { body, signal } = {}) {
   }
   if (!res.ok) {
     const e = (data && data.error) || {};
-    if (res.status === 401 && e.code === 'UNAUTHORIZED') setSession({ ...session, logged_in: false });
+    if (res.status === 401 && e.code === 'UNAUTHORIZED' && sent === version && !rotating) {
+      setSession({ ...session, logged_in: false, expired: true });
+    }
     throw new ApiError(res.status, e.code || '', e.message || `请求失败（HTTP ${res.status}）`);
   }
   return data;
@@ -74,16 +79,50 @@ export const put = (path, body, signal) => request('PUT', path, { body, signal }
 export const del = (path, signal) => request('DELETE', path, { signal });
 
 export async function loadSession() {
-  setSession(await get('session'));
+  if (rotating) return session;
+  const previous = session;
+  const sent = version;
+  const next = await get('session');
+  if (previous === session && sent === version && !rotating) {
+    if (previous.logged_in && !next.logged_in && !next.locked) next.expired = true;
+    setSession(next);
+  }
   return session;
 }
 
-export async function login(password) {
-  setSession(await post('login', { password }));
+export async function login(password, code) {
+  const next = await post('login', { password, code });
+  version++;
+  setSession(next);
+}
+
+export async function updateSecurity(path, body) {
+  if (rotating) throw new Error('正在更新登录安全设置');
+  rotating = true;
+  try {
+    const next = await post(path, body);
+    if (next.logged_in !== undefined) {
+      const { logged_in, totp, locked } = next;
+      setSession({ ...session, logged_in, totp, locked });
+    }
+    return next;
+  } catch (err) {
+    if (err.code === 'UNAUTHORIZED') setSession({ ...session, logged_in: false, expired: true });
+    throw err;
+  } finally {
+    version++;
+    rotating = false;
+  }
 }
 
 export async function logout() {
-  setSession(await post('logout'));
+  try {
+    await post('logout');
+    setSession({ ...session, logged_in: false });
+  } catch (err) {
+    setSession({ ...session, logged_in: false, logoutFailed: true });
+    throw err;
+  }
 }
 
 // loginHash is the login route that returns to next afterwards.

@@ -632,13 +632,21 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 
 // serveTerm 把浏览器的 WebSocket 接到会话 ts 上；ts 是 nil 或者已经结束时用 start 新开一个。
 func (s *Server) serveTerm(w http.ResponseWriter, r *http.Request, id int64, ts *termSession, start func(hostID int64, rows, cols int) (*termSession, error)) {
+	login, unregister := s.auth.trackSocket(r)
+	defer unregister()
+	if login.Err() != nil {
+		signedOut(w)
+		return
+	}
 	// websocket.Accept 默认只接受和 Host 同源的 Origin，挡住跨站 WebSocket 劫持。
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	ws.SetReadLimit(1 << 20)
-	ctx, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(login, func() { _ = ws.CloseNow() })
+	defer stop()
+	ctx, cancel := context.WithCancel(login)
 	defer cancel()
 	var wmu sync.Mutex
 	send := func(typ websocket.MessageType, b []byte) error {
@@ -709,7 +717,7 @@ func (s *Server) serveTerm(w http.ResponseWriter, r *http.Request, id int64, ts 
 		defer cancel()
 		for {
 			typ, data, err := ws.Read(ctx)
-			if err != nil {
+			if err != nil || ctx.Err() != nil {
 				return
 			}
 			if typ == websocket.MessageBinary {

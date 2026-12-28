@@ -10,7 +10,12 @@ import (
 
 const schema = `
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, created INTEGER);
+CREATE TABLE IF NOT EXISTS login_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, ip TEXT NOT NULL, device TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trim_login_events AFTER INSERT ON login_events BEGIN
+	DELETE FROM login_events WHERE id <= NEW.id - 500;
+END;
 CREATE TABLE IF NOT EXISTS hosts (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL, folder_id INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL, port INTEGER NOT NULL, user TEXT NOT NULL,
@@ -45,6 +50,9 @@ func OpenStore(path string) (*Store, error) {
 	if _, err := db.Exec(schema + foldersSchema + proxiesSchema + geoSchema + mcpCodesSchema); err != nil {
 		return nil, err
 	}
+	if err := migrateSessions(db); err != nil {
+		return nil, err
+	}
 	if err := migrateGroups(db); err != nil {
 		return nil, err
 	}
@@ -55,8 +63,12 @@ func OpenStore(path string) (*Store, error) {
 }
 
 func (s *Store) Get(k string, dest any) (bool, error) {
+	return getSetting(s.db, k, dest)
+}
+
+func getSetting(db queryer, k string, dest any) (bool, error) {
 	var v string
-	err := s.db.QueryRow(`SELECT v FROM settings WHERE k = ?`, k).Scan(&v)
+	err := db.QueryRow(`SELECT v FROM settings WHERE k = ?`, k).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -5,43 +5,42 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// 登录：只有一个密码（`kshell passwd` 或设置页修改），哈希存在 settings 里；
-// 除了登录 / 退出 / 查登录状态，所有接口都要登录（guardAPI）。
-// 会话令牌只存它的 sha256，cookie 是 HttpOnly + SameSite=Strict。
-// 所有写请求还要带 X-Requested-With: kshell 头，挡住跨站表单提交。
-
 const (
-	sessionCookie = "kshell_session"
-	sessionTTL    = 7 * 24 * time.Hour
-	pbkdf2Iter    = 600000
-	failWindow    = 15 * time.Minute
-	failPerIP     = 5
-	failGlobal    = 30
-	csrfHeader    = "X-Requested-With"
-	csrfValue     = "kshell"
+	pbkdf2Iter = 600000
+	failWindow = 15 * time.Minute
+	failPerIP  = 5
+	failGlobal = 30
+	csrfHeader = "X-Requested-With"
+	csrfValue  = "kshell"
 )
 
 type Auth struct {
-	st     *Store
-	mu     sync.Mutex
-	fails  map[string][]time.Time
-	global []time.Time
+	st        *Store
+	attemptMu sync.Mutex
+	pending   enrollment
+	fails     map[string][]time.Time
+	global    []time.Time
+	lockFails []time.Time
+	onLock    func()
+	socketMu  sync.Mutex
+	sockets   map[*socketLogin]bool
 }
 
 func newAuth(st *Store) *Auth {
-	return &Auth{st: st, fails: map[string][]time.Time{}}
+	return &Auth{st: st, fails: map[string][]time.Time{}, sockets: map[*socketLogin]bool{}}
 }
 
 func hashPassword(pw string) (string, error) {
@@ -69,7 +68,7 @@ func checkPassword(stored, pw string) bool {
 	enc := base64.RawStdEncoding
 	salt, err1 := enc.DecodeString(parts[2])
 	want, err2 := enc.DecodeString(parts[3])
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || len(want) != 32 {
 		return false
 	}
 	got, err := pbkdf2.Key(sha256.New, pw, salt, iter, len(want))
@@ -82,40 +81,35 @@ func (a *Auth) passwordHash() (string, error) {
 	return h, err
 }
 
-// SetPassword 换密码并让所有已登录的会话失效。
 func (a *Auth) SetPassword(pw string) error {
 	h, err := hashPassword(pw)
 	if err != nil {
 		return err
 	}
-	if err := a.st.Set("password_hash", h); err != nil {
+	tx, err := a.st.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err = a.st.db.Exec(`DELETE FROM sessions`)
-	return err
+	defer tx.Rollback()
+	if err = setInTx(tx, "password_hash", h); err != nil {
+		return err
+	}
+	return invalidate(tx, nil, "password")
+}
+
+func invalidate(tx *sql.Tx, r *http.Request, kind string) error {
+	if _, err := tx.Exec(`DELETE FROM sessions`); err != nil {
+		return err
+	}
+	if err := recordEvent(tx, r, kind); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func tokenHash(tok string) string {
 	sum := sha256.Sum256([]byte(tok))
 	return hex.EncodeToString(sum[:])
-}
-
-func (a *Auth) LoggedIn(r *http.Request) bool {
-	c, err := r.Cookie(sessionCookie)
-	if err != nil || c.Value == "" {
-		return false
-	}
-	var created int64
-	err = a.st.db.QueryRow(`SELECT created FROM sessions WHERE token_hash = ?`, tokenHash(c.Value)).Scan(&created)
-	return err == nil && time.Since(time.Unix(created, 0)) < sessionTTL
-}
-
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }
 
 func prune(ts []time.Time, now time.Time) []time.Time {
@@ -128,166 +122,211 @@ func prune(ts []time.Time, now time.Time) []time.Time {
 	return out
 }
 
-// limited 判断这个 IP 现在是否还能尝试登录。
-func (a *Auth) limited(ip string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *Auth) limited(ip, action string) bool {
 	now := time.Now()
-	a.fails[ip] = prune(a.fails[ip], now)
+	if action == "lock" {
+		a.lockFails = prune(a.lockFails, now)
+		return len(a.lockFails) >= failPerIP
+	}
+	for addr, ts := range a.fails {
+		if ts = prune(ts, now); len(ts) == 0 {
+			delete(a.fails, addr)
+		} else {
+			a.fails[addr] = ts
+		}
+	}
 	a.global = prune(a.global, now)
 	return len(a.fails[ip]) >= failPerIP || len(a.global) >= failGlobal
 }
 
-func (a *Auth) recordFail(ip string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *Auth) reject(w http.ResponseWriter, r *http.Request, action string) {
+	ip := requestSource(r).IP
 	now := time.Now()
-	a.fails[ip] = append(a.fails[ip], now)
-	a.global = append(a.global, now)
-}
-
-func (a *Auth) session(w http.ResponseWriter, r *http.Request) {
-	h, err := a.passwordHash()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+	if action == "lock" {
+		a.lockFails = append(a.lockFails, now)
+	} else {
+		a.fails[ip] = append(a.fails[ip], now)
+		a.global = append(a.global, now)
+	}
+	kind := "failure"
+	if a.limited(ip, action) {
+		kind = "limited"
+	}
+	if recordEvent(a.st.db, r, kind) != nil {
+		authError(w)
 		return
 	}
-	writeJSON(w, map[string]bool{"logged_in": a.LoggedIn(r), "password_set": h != ""})
+	writeError(w, 401, "BAD_CREDENTIALS", "密码或验证码不正确，已用过的验证码请等下一组")
 }
 
-func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if a.limited(ip) {
-		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "登录失败次数太多，请 15 分钟后再试")
+func authError(w http.ResponseWriter) {
+	writeError(w, 500, "INTERNAL", "无法处理登录信息，请检查服务状态")
+}
+
+func signedOut(w http.ResponseWriter) {
+	writeError(w, 401, "UNAUTHORIZED", "需要重新登录")
+}
+
+type credentials struct {
+	Password string `json:"password"`
+	Current  string `json:"current"`
+	New      string `json:"new"`
+	Code     string `json:"code"`
+	Action   string `json:"action"`
+	Policy   policy `json:"policy"`
+}
+
+func (a *Auth) authenticate(w http.ResponseWriter, r *http.Request) {
+	var body credentials
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&body); err != nil {
+		writeError(w, 400, "BAD_REQUEST", "请求格式不对")
 		return
 	}
-	var body struct {
-		Password string `json:"password"`
+	switch r.URL.Path {
+	case "/api/login":
+		body.Action = "login"
+		body.Current = body.Password
+	case "/api/settings/password":
+		body.Action = "password"
+	case "/api/security":
+		switch body.Action {
+		case "setup", "enable", "disable", "configure", "lock":
+		default:
+			writeError(w, 400, "BAD_REQUEST", "未知操作")
+			return
+		}
+	default:
+		signedOut(w)
+		return
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式不对")
+	a.attemptMu.Lock()
+	defer a.attemptMu.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
+	src := requestSource(r)
+	if a.limited(src.IP, body.Action) {
+		writeError(w, 429, "RATE_LIMITED", "验证失败次数太多，请 15 分钟后再试")
 		return
 	}
 	stored, err := a.passwordHash()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+		authError(w)
 		return
 	}
 	if stored == "" {
-		writeError(w, http.StatusForbidden, "NO_PASSWORD", "还没有设置密码：在服务器上运行 ./kshell passwd")
-		return
-	}
-	if !checkPassword(stored, body.Password) {
-		a.recordFail(ip)
-		writeError(w, http.StatusUnauthorized, "BAD_PASSWORD", "密码不对")
-		return
-	}
-	if err := a.newSession(w); err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
-		return
-	}
-	writeJSON(w, map[string]bool{"logged_in": true, "password_set": true})
-}
-
-// newSession 建一个会话并发 cookie。
-func (a *Auth) newSession(w http.ResponseWriter) error {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return err
-	}
-	tok := hex.EncodeToString(raw)
-	now := time.Now()
-	if _, err := a.st.db.Exec(`DELETE FROM sessions WHERE created < ?`, now.Add(-sessionTTL).Unix()); err != nil {
-		return err
-	}
-	if _, err := a.st.db.Exec(`INSERT INTO sessions (token_hash, created) VALUES (?, ?)`, tokenHash(tok), now.Unix()); err != nil {
-		return err
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: tok, Path: "/", MaxAge: int(sessionTTL.Seconds()),
-		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-	})
-	return nil
-}
-
-// changePassword 在设置页改密码：要输对当前密码（错了和登录一样计失败次数）。
-// 改完其它地方的登录全部失效，当前浏览器换一个新会话继续登录着。
-func (a *Auth) changePassword(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if a.limited(ip) {
-		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "密码输错次数太多，请 15 分钟后再试")
-		return
-	}
-	var body struct {
-		Current string `json:"current"`
-		New     string `json:"new"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式不对")
-		return
-	}
-	stored, err := a.passwordHash()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+		writeError(w, 403, "NO_PASSWORD", "还没有设置密码：在服务器上运行 ./kshell passwd")
 		return
 	}
 	if !checkPassword(stored, body.Current) {
-		a.recordFail(ip)
-		writeError(w, http.StatusBadRequest, "BAD_PASSWORD", "当前密码不对")
+		a.reject(w, r, body.Action)
 		return
 	}
-	if n := len([]rune(body.New)); n < 8 || n > 128 {
-		writeError(w, http.StatusBadRequest, "WEAK_PASSWORD", "新密码要 8–128 个字符")
-		return
-	}
-	if body.New == body.Current {
-		writeError(w, http.StatusBadRequest, "SAME_PASSWORD", "新密码和当前密码一样")
-		return
-	}
-	if err := a.SetPassword(body.New); err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
-		return
-	}
-	if err := a.newSession(w); err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
-		return
-	}
-	writeJSON(w, map[string]bool{"logged_in": true, "password_set": true})
-}
-
-func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		if _, err := a.st.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, tokenHash(c.Value)); err != nil {
-			writeError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+	var hash string
+	if body.Action == "password" {
+		if n := len([]rune(body.New)); n < 8 || n > 128 {
+			writeError(w, 400, "WEAK_PASSWORD", "新密码要 8–128 个字符")
+			return
+		}
+		if body.New == body.Current {
+			writeError(w, 400, "SAME_PASSWORD", "新密码和当前密码一样")
+			return
+		}
+		hash, err = hashPassword(body.New)
+		if err != nil {
+			authError(w)
 			return
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	writeJSON(w, map[string]bool{"logged_in": false, "password_set": true})
+	// 验证密码时不占数据库连接；提交前复查本机命令行可能已改动的密码和策略。
+	tx, err := a.st.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		authError(w)
+		return
+	}
+	defer tx.Rollback()
+	cfg, err := loginSettings(tx)
+	var current string
+	if err != nil {
+		authError(w)
+		return
+	}
+	if _, err = getSetting(tx, "password_hash", &current); err != nil {
+		authError(w)
+		return
+	}
+	if current != stored || cfg.Locked || !cfg.Policy.permits(src) || body.Action != "login" && !validSession(tx, cfg, src, sessionKey(r)) {
+		signedOut(w)
+		return
+	}
+	if hash != "" && setInTx(tx, "password_hash", hash) != nil {
+		authError(w)
+		return
+	}
+	a.applySecurity(w, r, tx, cfg, body)
 }
 
-// publicAPI 是不登录也能用的接口，其它 /api/ 接口都要先登录。
-var publicAPI = map[string]bool{"/api/session": true, "/api/login": true, "/api/logout": true}
+var publicAPI = map[string]bool{"/api/session": true, "/api/logout": true}
 
-// guardAPI 让所有数据都要登录才能看（新加的接口默认也受保护）；
-// 静态文件（登录页要用）不拦。
 func (a *Auth) guardAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") && !publicAPI[r.URL.Path] && !a.LoggedIn(r) {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "需要先登录")
+		path := r.URL.Path
+		web := strings.HasPrefix(path, "/api/")
+		machine := path == "/mcp" || strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(path, "/agentlink/")
+		if !web && !machine || publicAPI[path] {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cfg, err := loginSettings(a.st.db)
+		if err != nil {
+			authError(w)
+			return
+		}
+		src := requestSource(r)
+		addr, _ := netip.ParseAddr(src.IP)
+		localAgent := !src.Proxy && addr.IsLoopback() && (strings.HasPrefix(path, "/agentlink/") || strings.HasPrefix(path, "/mcp/") && path != "/mcp/file")
+		if cfg.Locked || src.IP == "" || machine && cfg.Policy.HTTPSOnly && !src.Secure && !localAgent || web && !cfg.Policy.permits(src) {
+			if web && path != "/api/login" {
+				signedOut(w)
+			} else {
+				writeError(w, 403, "FORBIDDEN", "服务已锁定或访问来源不符合安全策略")
+			}
+			return
+		}
+		if web && path != "/api/login" && !validSession(a.st.db, cfg, src, sessionKey(r)) {
+			signedOut(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// csrf 拒绝没有带 X-Requested-With: kshell 的写请求。
 func csrf(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/") &&
-			r.Header.Get(csrfHeader) != csrfValue {
-			writeError(w, http.StatusForbidden, "FORBIDDEN", "请求缺少 "+csrfHeader+" 头")
-			return
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("X-Frame-Options", "DENY")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			write := r.Method != http.MethodGet && r.Method != http.MethodHead
+			if write && r.Header.Get(csrfHeader) != csrfValue {
+				writeError(w, 403, "FORBIDDEN", "请求缺少 "+csrfHeader+" 头")
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && (write || r.Header.Get("Upgrade") != "") {
+				src, scheme, msg := requestSource(r), "http://", "请从同源页面访问"
+				if src.Secure {
+					scheme = "https://"
+				}
+				if !strings.EqualFold(origin, scheme+r.Host) {
+					if !src.Proxy && src.IP != "" && r.Header.Get("X-Forwarded-Proto") != "" {
+						msg = "反向代理 " + src.IP + " 不在信任名单里：启动参数加上 -trust-proxy " + src.IP + "（安装脚本用 KSHELL_TRUST_PROXY）"
+					}
+					writeError(w, 403, "FORBIDDEN", msg)
+					return
+				}
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

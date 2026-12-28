@@ -34,8 +34,10 @@ type Server struct {
 }
 
 func newServer(ctx context.Context, addr, dataDir string, st *Store, auth *Auth) *Server {
+	batches := newBatchManager()
+	auth.onLock = batches.lockdown
 	return &Server{ctx: ctx, addr: addr, dataDir: dataDir,
-		convos: convoCache{heads: map[string]convoHead{}}, batches: newBatchManager(), st: st, auth: auth,
+		convos: convoCache{heads: map[string]convoHead{}}, batches: batches, st: st, auth: auth,
 		pool: sshPool{conns: map[int64][]*sshConn{}},
 		fp:   sftpPool{all: map[int64]*sftpShared{}},
 		fw:   forwardManager{runs: map[int64]*forwardRun{}},
@@ -61,9 +63,13 @@ func (s *Server) routes() http.Handler {
 	})
 	// /api/ 下除了登录相关的三个，都由 guardAPI 拦着要登录。
 	mux.HandleFunc("GET /api/session", s.auth.session)
-	mux.HandleFunc("POST /api/login", s.auth.login)
+	mux.HandleFunc("POST /api/login", s.auth.authenticate)
 	mux.HandleFunc("POST /api/logout", s.auth.logout)
-	mux.HandleFunc("POST /api/settings/password", s.auth.changePassword)
+	mux.HandleFunc("POST /api/settings/password", s.auth.authenticate)
+	mux.HandleFunc("GET /api/security", s.auth.devices)
+	mux.HandleFunc("POST /api/security", s.auth.authenticate)
+	mux.HandleFunc("POST /api/security/activity", s.auth.activity)
+	mux.HandleFunc("POST /api/security/revoke", s.auth.revoke)
 	mux.HandleFunc("GET /api/settings/prefs", s.prefsGet)
 	mux.HandleFunc("PUT /api/settings/prefs", s.prefsPut)
 
@@ -121,6 +127,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/files/{id}/mkdir", s.makeDir)
 	mux.HandleFunc("POST /api/files/{id}/touch", s.makeFile)
 	mux.HandleFunc("POST /api/files/{id}/rename", s.renameFile)
+	mux.HandleFunc("POST /api/files/{id}/move", s.moveFiles)
 	mux.HandleFunc("DELETE /api/files/{id}/file", s.deleteFile)
 	mux.HandleFunc("POST /api/files/{id}/chmod", s.chmodFile)
 	mux.HandleFunc("GET /api/files/{id}/text", s.readText)

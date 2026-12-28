@@ -49,22 +49,36 @@ func setPassword(a *Auth) error {
 	return nil
 }
 
-// Main 解析命令行并运行服务（或 passwd / version 子命令）。
+// Main 解析命令行并运行服务或管理子命令。
 func Main(version string) {
 	addr := flag.String("addr", "127.0.0.1:8096", "监听地址")
 	dataDir := flag.String("data", "data", "数据目录（数据库和加密密钥）")
+	trustProxy := flag.String("trust-proxy", "", "不在本机的反向代理的 IP 或网段，逗号隔开；前面有 Cloudflare 时加上 cloudflare")
 	flag.Parse()
 	if flag.Arg(0) == "version" {
 		fmt.Println("kshell", version)
 		return
 	}
 
-	// 数据目录里有服务器密码和私钥，新建的文件一律只给自己读写。
-	syscall.Umask(0o077)
-	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+	var err error
+	if trusted, err = parseProxyTrust(*trustProxy); err != nil {
 		log.Fatal(err)
 	}
-	st, err := OpenStore(filepath.Join(*dataDir, "kshell.db"))
+
+	// 数据目录里有服务器密码和私钥，新建的文件一律只给自己读写。
+	syscall.Umask(0o077)
+	dbPath := filepath.Join(*dataDir, "kshell.db")
+	switch flag.Arg(0) {
+	case "unlock", "reset-access", "reset-2fa":
+		if f, err := os.Stat(dbPath); err != nil || !f.Mode().IsRegular() || f.Size() == 0 {
+			log.Fatalf("找不到已有数据库 %s，请检查 -data", dbPath)
+		}
+	default:
+		if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+			log.Fatal(err)
+		}
+	}
+	st, err := OpenStore(dbPath)
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
 	}
@@ -83,8 +97,14 @@ func Main(version string) {
 			os.Exit(1)
 		}
 		return
+	case "unlock", "reset-access", "reset-2fa":
+		if err := auth.recoverAccess(flag.Arg(0)); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Fprintf(os.Stderr, "已执行 %s（%s），请重新登录。\n", flag.Arg(0), dbPath)
+		return
 	default:
-		log.Fatalf("不认识的子命令 %q（可用：passwd、password-set、version）", flag.Arg(0))
+		log.Fatalf("不认识的子命令 %q（可用：passwd、password-set、unlock、reset-access、reset-2fa、version）", flag.Arg(0))
 	}
 	box, err := openSecretBox(filepath.Join(*dataDir, "secret.key"), st)
 	if err != nil {
@@ -101,6 +121,7 @@ func Main(version string) {
 	s := newServer(ctx, *addr, dir, st, auth)
 	s.renameAgentDirs()
 	go s.sftpReap()
+	go auth.watchSessions(ctx)
 	if err := s.startForwards(); err != nil {
 		log.Fatalf("启动端口转发失败: %v", err)
 	}

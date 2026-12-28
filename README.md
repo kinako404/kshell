@@ -55,7 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/kinako404/kshell/main/install.sh \
 - **傻瓜跳板**：按服务器所在国家 / 大洲自动选代理，每次连接时判断
 - **终端**：多标签、拖动换位置、复制标签；刷新页面或断网后接回原来的 shell；断线自动重连
 - **系统监控**：负载、CPU、内存、进程、网速、延迟、磁盘，可选 GPU
-- **文件**：目录树、上传下载、改权限、在线编辑、图片和视频预览
+- **文件**：目录树、上传下载、多选后拖进文件夹移动、改权限、在线编辑、图片和视频预览
 - **快捷命令**、**端口转发**（本地、远程、SOCKS5）
 - **Agent**：每台服务器一个独立文件夹和多个 [omp](https://github.com/can1357/oh-my-pi) 对话，命令可以直接在你眼前的终端里执行；📣 一条消息群发给多台服务器
 - **MCP**：让别的机器上的 Kimi Code、Claude Code、Codex、omp 操作你的服务器。贴一串口令就行，不用给地址和密码
@@ -101,13 +101,36 @@ agent 只能操作口令管着的那几台，没有口令时什么都看不到�
 ## 安全
 
 - 服务器密码和私钥用 AES-256-GCM 加密后存进 `kshell.db`，密钥是同目录的 `secret.key`。备份时两个都要带上，两个一起泄露就等于密码泄露。
-- kshell 自己只提供 http。放在公网时监听 `127.0.0.1:8096`，前面加 HTTPS 反向代理：
+- 首次升级到带设备管理的版本会退出旧会话。新安装默认监听 `127.0.0.1:8096`；升级沿用原监听地址，已有服务可用 `sudo KSHELL_ADDR=127.0.0.1:8096 bash install.sh upgrade` 改回回环监听。
+- kshell 提供 HTTP。同机 Caddy 在公网终止 HTTPS，下面的 Caddyfile 就能转发网页和 WebSocket：
+
+```caddyfile
+shell.example.com {
+    reverse_proxy 127.0.0.1:8096
+}
+```
+
+kshell 默认仅信任从回环地址传来的 `X-Forwarded-Proto` 和 `X-Forwarded-For` 的最后一个地址。反向代理在另一台机器上，或前面还有 Cloudflare 时，要写明信任谁，不然会登录不了或 IP 不对：
+
+```bash
+sudo KSHELL_ADDR=0.0.0.0:8096 KSHELL_TRUST_PROXY=10.0.0.1,cloudflare bash install.sh upgrade
+```
+
+`10.0.0.1` 换成代理的地址，没用 Cloudflare 就去掉 `cloudflare`。这时别让 8096 端口直接暴露在公网。通过 HTTPS 访问并核对 IP 后，再开启「仅允许 HTTPS」和白名单。白名单只限制网页管理，HTTPS 要求也适用于外部 MCP；本机绑定 Agent 仍可通过回环使用内部接口。
+
+- 「登录安全」可绑定 TOTP 验证器，8 个一次性恢复码只显示一次。登录、改密码和修改安全策略时，动态码每次只能使用一次。默认空闲 30 分钟退出，最长登录 24 小时。
+- 「登录设备」可查看最近的安全记录和退出设备。新登录、连续失败触发限流时会在已登录页面内提醒。撤销会话会断开对应浏览器的 SSH/Agent 连接，后台任务继续运行。
+- 紧急锁定退出全部设备，暂停登录及 MCP/Agent 接口，结束未完成的群发跟踪。已开始的任务可能仍在执行，解锁后请核对对话。用安装脚本在服务器本机恢复：`sudo bash install.sh unlock` 解锁，`reset-2fa` 清除验证器和恢复码，`reset-access` 清除白名单和 HTTPS 限制。每个命令各自生效，都会退出全部设备。手动安装可用 `./kshell -data /实际数据目录 unlock` 等。
+
+同机 nginx 示例（在 HTTPS 站点内）：
 
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8096;
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_read_timeout 1d;
