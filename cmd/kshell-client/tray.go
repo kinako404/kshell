@@ -45,15 +45,16 @@ func (u *ui) trayReady() {
 	quit := systray.AddMenuItem("退出程序", "")
 
 	var shown trayView
+	paint := func(v trayView) {
+		if b, err := icons.ReadFile("icons/" + v.icon + iconExt); err == nil {
+			systray.SetIcon(b)
+		}
+		systray.SetTooltip("kshell 客户端：" + v.text)
+	}
 	update := func() {
 		if v := u.trayView(); v != shown {
-			if v.icon != shown.icon {
-				if b, err := icons.ReadFile("icons/" + v.icon + iconExt); err == nil {
-					systray.SetIcon(b)
-				}
-			}
+			paint(v)
 			state.SetTitle(v.text)
-			systray.SetTooltip("kshell 客户端：" + v.text)
 			if v.running {
 				link.SetTitle("断开")
 			} else {
@@ -73,9 +74,13 @@ func (u *ui) trayReady() {
 	go func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
-		for {
+		for n := 0; ; {
 			select {
 			case <-tick.C:
+				// 任务栏刚起来时换图标可能失败，库只记日志，所以头一分钟补几次
+				if n++; n <= 60 && n%5 == 0 {
+					paint(shown)
+				}
 			case <-window.ClickedCh:
 				u.show()
 			case <-link.ClickedCh:

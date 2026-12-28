@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,9 +25,12 @@ func findWindow(class string) uintptr {
 func shownWindow(title string) bool {
 	found := false
 	_ = windows.EnumWindows(syscall.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+		if !windows.IsWindowVisible(h) {
+			return 1
+		}
 		buf := make([]uint16, 300)
 		_, _, _ = user32.NewProc("GetWindowTextW").Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if windows.IsWindowVisible(h) && strings.HasPrefix(windows.UTF16ToString(buf), title) {
+		if strings.HasPrefix(windows.UTF16ToString(buf), title) {
 			found = true
 			return 0
 		}
@@ -77,10 +81,13 @@ func TestTray(t *testing.T) {
 	// 编号是 trayReady 里加菜单的顺序，分隔线也算
 	const wmCommand, window, auto, quit = 0x0111, 3, 5, 7
 	click := func(id uintptr) {
-		_, _, _ = user32.NewProc("PostMessageW").Call(tray, wmCommand, id, 0)
+		// 没加成会换个窗口重来
+		_, _, _ = user32.NewProc("PostMessageW").Call(findWindow("SystrayClass"), wmCommand, id, 0)
 	}
-	click(window)
 	for i := 0; !shownWindow("kshell 客户端"); i++ {
+		if i%10 == 0 {
+			click(window)
+		}
 		if i == 60 {
 			t.Fatal("没有弹出窗口")
 		}
@@ -111,4 +118,33 @@ func TestTray(t *testing.T) {
 	if findWindow("SystrayClass") != 0 {
 		t.Error("退出后托盘还在")
 	}
+}
+
+// 加上、清掉、再加，走一遍失败后重来的路。
+func TestTrayRetry(t *testing.T) {
+	runtime.LockOSThread()
+	u := &ui{open: func(string) error { return nil }, quit: func() {}}
+	for i := range 3 {
+		if !u.addTray() {
+			t.Fatalf("第 %d 次没加成", i+1)
+		}
+		if findWindow(trayClass) == 0 {
+			t.Fatalf("第 %d 次没有窗口", i+1)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if i < 2 {
+			dropTrayWindow()
+			if findWindow(trayClass) != 0 {
+				t.Fatalf("第 %d 次没清掉", i+1)
+			}
+		}
+	}
+	id := windows.GetCurrentThreadId()
+	start := time.Now()
+	time.AfterFunc(2*time.Second, func() { _, _, _ = user32.NewProc("PostThreadMessageW").Call(uintptr(id), 0x0012, 0, 0) })
+	pumpMessages()
+	if d := time.Since(start); d < 1500*time.Millisecond {
+		t.Errorf("消息循环 %v 就结束了", d)
+	}
+	dropTrayWindow()
 }
