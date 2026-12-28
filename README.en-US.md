@@ -34,7 +34,7 @@ For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (ran
 - Tabbed terminals that survive page reloads and reconnect after drops
 - Load, CPU, memory, processes, traffic, latency, disks and optional GPU
 - File tree, upload, download, drag to move (with progress across disks), permissions, text editor, image and video preview
-- Quick commands and port forwarding (local, remote, SOCKS5)
+- Quick commands and port forwarding and SOCKS5 between the kshell host, servers and computers running the client
 - Agents: a folder and any number of [omp](https://github.com/can1357/oh-my-pi) conversations per server, working in the terminal you are watching; one message to many servers
 - MCP: let Kimi Code, Claude Code, Codex or omp work on your servers from a pasted code, without addresses or passwords
 
@@ -48,6 +48,15 @@ sudo -u kshell -H /var/lib/kshell/.local/bin/omp
 ```
 
 omp can run commands on the bound server with the rights of the SSH account you entered.
+
+## Network client
+
+Run `kshell-client` on your own computer to open ports from a server's private network on it. It needs one outgoing WebSocket to the panel and no public IP. In 端口转发, choose 添加客户端 for a token and the command to run, then 添加转发 with the computer as 入口 (where the port opens) and the server as 出口 (where connections leave).
+
+- Builds for Windows (x64, ARM64) and Linux (x64, ARM64, ARMv7) are on the [releases page](https://github.com/kinako404/kshell/releases/latest). It reconnects by itself.
+- TCP port mappings only, no virtual network adapter.
+- To use a computer as 出口, start its client with `-lan`.
+- The panel decides which ports a client opens, so only run it for a panel you trust. Deleting the client revokes its token; emergency lockdown disconnects all clients. The IP allowlist does not apply to clients, HTTPS-only does.
 
 ## MCP
 

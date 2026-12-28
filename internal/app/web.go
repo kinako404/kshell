@@ -32,13 +32,18 @@ type Server struct {
 	convos  convoCache
 	batches *batchManager
 	moves   moveJobs
+	tun     *tunnelManager
 }
 
 func newServer(ctx context.Context, addr, dataDir string, st *Store, auth *Auth) *Server {
 	batches := newBatchManager()
-	auth.onLock = batches.lockdown
+	tun := newTunnelManager()
+	auth.onLock = func() {
+		batches.lockdown()
+		tun.lockdown()
+	}
 	return &Server{ctx: ctx, addr: addr, dataDir: dataDir,
-		convos: convoCache{heads: map[string]convoHead{}}, batches: batches, st: st, auth: auth,
+		convos: convoCache{heads: map[string]convoHead{}}, batches: batches, tun: tun, st: st, auth: auth,
 		pool: sshPool{conns: map[int64][]*sshConn{}},
 		fp:   sftpPool{all: map[int64]*sftpShared{}},
 		fw:   forwardManager{runs: map[int64]*forwardRun{}},
@@ -136,6 +141,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/files/{id}/text", s.readText)
 	mux.HandleFunc("PUT /api/files/{id}/text", s.writeText)
 
+	mux.HandleFunc("GET /tunnel", s.tunnel) // 组网客户端用自己的令牌
+	mux.HandleFunc("POST /api/clients", s.addClient)
+	mux.HandleFunc("DELETE /api/clients/{id}", s.deleteClient)
 	mux.HandleFunc("GET /api/forwards", s.listForwards)
 	mux.HandleFunc("POST /api/forwards", s.addForward)
 	mux.HandleFunc("PUT /api/forwards/{id}", s.switchForward)

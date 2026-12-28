@@ -24,3 +24,17 @@ jobs:
       - run: shellcheck -S warning install.sh .github/scripts/*.sh
       - run: docker build -t kshell .
       - run: docker run --rm --entrypoint omp kshell --version
+
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -v -count=1 ./cmd/kshell-client

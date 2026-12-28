@@ -342,7 +342,7 @@ func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.removeForwardsOf(id); err != nil {
+	if err := s.removeForwardsOf(hostNode(id)); err != nil {
 		s.fail(w, err)
 		return
 	}

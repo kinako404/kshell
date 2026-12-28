@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/kinako404/kshell/main/install.sh \
 - **终端**：多标签、拖动换位置、复制标签；刷新页面或断网后接回原来的 shell；断线自动重连
 - **系统监控**：负载、CPU、内存、进程、网速、延迟、磁盘，可选 GPU
 - **文件**：目录树、上传下载、多选后拖进文件夹移动（跨磁盘有进度条，能取消）、改权限、在线编辑、图片和视频预览
-- **快捷命令**、**端口转发**（本地、远程、SOCKS5）
+- **快捷命令**、**端口转发**（端口转发、SOCKS5，入口和出口可以是 kshell 本机、服务器或装了客户端的电脑）
 - **Agent**：每台服务器一个独立文件夹和多个 [omp](https://github.com/can1357/oh-my-pi) 对话，命令可以直接在你眼前的终端里执行；📣 一条消息群发给多台服务器
 - **MCP**：让别的机器上的 Kimi Code、Claude Code、Codex、omp 操作你的服务器。贴一串口令就行，不用给地址和密码
 
@@ -80,6 +80,24 @@ sudo -u kshell -H /var/lib/kshell/.local/bin/omp
 已经在本机配好 omp 的，把 `~/.omp/agent` 里的 `config.yml`、`models.yml`、`agent.db` 复制到 `/var/lib/kshell/.omp/agent/`，再运行一次 `install.sh upgrade`。
 
 omp 能在绑定的服务器上执行命令，权限等于你填的那个 SSH 账号。
+
+## 组网客户端
+
+在自己的电脑上运行一个小程序，就能把服务器内网的端口开到电脑上。它只用一条 WebSocket 连面板，电脑不用公网 IP，服务器也不用多开端口。
+
+1. 打开 端口转发 → 添加客户端，起个名字，选电脑的系统，按提示下载并运行。
+2. 点“添加转发”：入口选这台电脑、填本地端口，出口选服务器、填内网地址，比如 `127.0.0.1:3306`。
+3. 在电脑上连 `127.0.0.1:本地端口`。
+
+```bash
+kshell-client https://shell.example.com KSlink-xxxx    # 令牌也可以放在环境变量 KSHELL_TOKEN 里
+```
+
+- 有 Windows（x64、ARM64）和 Linux（x64、ARM64、ARMv7）版，在 [发布页](https://github.com/kinako404/kshell/releases/latest) 下载。断线会自动重连。
+- 只转发 TCP，按端口映射，不会新建虚拟网卡。
+- 出口选客户端时，可以从别处访问那台电脑的内网，它启动时要加 `-lan` 才允许。
+- 开哪些端口由面板决定，能登录面板的人就能在客户端上开端口，只在信任这个面板的机器上运行。
+- 在面板里删除客户端，令牌马上作废。紧急锁定会断开所有客户端。网页的 IP 白名单不限制客户端，“仅允许 HTTPS”对它有效。
 
 ## 给别的 agent 用（MCP）
 

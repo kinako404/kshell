@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,37 +10,70 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"kshell/internal/link"
 )
 
-// 端口转发。“本机”指运行 kshell 的这台机器：
-//   - local：本机监听 listen，经服务器连到 target（ssh -L）
-//   - remote：服务器上监听 listen，连到本机能访问的 target（ssh -R）
-//   - dynamic：本机监听 listen，当 SOCKS5 代理用，从服务器出去（ssh -D）
+// 端口转发：在 src 上监听 listen，从 dst 连到 target；socks 的由代理请求决定连哪里。
+// src、dst 是节点：kshell（运行 kshell 的这台机器）、h<编号>（服务器，走 SSH）、
+// c<编号>（组网客户端，见 tunnel.go）。
 //
-// 开着的转发会记住，kshell 重启后自动恢复；SSH 断了会自动重连。
+// 开着的转发会记住，kshell 重启后自动恢复；SSH 或客户端断了会自动重连。
 
-const (
-	fwLocal   = "local"
-	fwRemote  = "remote"
-	fwDynamic = "dynamic"
-)
+const nodeSelf = "kshell"
+
+var nodeRe = regexp.MustCompile(`^(?:kshell|[hc][1-9]\d{0,17})$`)
+
+func hostNode(id int64) string   { return "h" + strconv.FormatInt(id, 10) }
+func clientNode(id int64) string { return "c" + strconv.FormatInt(id, 10) }
+
+func nodeID(node string) int64 {
+	id, _ := strconv.ParseInt(node[1:], 10, 64)
+	return id
+}
 
 type Forward struct {
 	ID      int64  `json:"id"`
-	HostID  int64  `json:"host_id"`
-	Kind    string `json:"kind"`
+	Src     string `json:"src"`
+	Dst     string `json:"dst"`
+	Socks   bool   `json:"socks"`
 	Listen  string `json:"listen"`
 	Target  string `json:"target"`
 	Note    string `json:"note"`
 	Enabled bool   `json:"enabled"`
 
-	Status string `json:"status"` // off / starting / on / error
+	Status string `json:"status"` // off / starting / waiting（等客户端上线）/ on / error
 	Err    string `json:"err"`
 	Conns  int    `json:"conns"`
+}
+
+// migrateForwards：以前只有 kind（local / remote / dynamic）加服务器编号。
+func migrateForwards(db *sql.DB) error {
+	var done bool
+	if err := db.QueryRow(`SELECT count(*) > 0 FROM pragma_table_info('forwards') WHERE name = 'src'`).Scan(&done); err != nil || done {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE forwards ADD COLUMN src TEXT NOT NULL DEFAULT 'kshell'`,
+		`ALTER TABLE forwards ADD COLUMN dst TEXT NOT NULL DEFAULT 'kshell'`,
+		`UPDATE forwards SET src = 'h' || host_id WHERE kind = 'remote'`,
+		`UPDATE forwards SET dst = 'h' || host_id WHERE kind <> 'remote'`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 type forwardRun struct {
@@ -70,7 +104,7 @@ type forwardManager struct {
 }
 
 func (s *Store) Forwards() ([]Forward, error) {
-	rs, err := s.db.Query(`SELECT id, host_id, kind, listen, target, note, enabled FROM forwards ORDER BY id`)
+	rs, err := s.db.Query(`SELECT id, src, dst, kind = 'dynamic', listen, target, note, enabled FROM forwards ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +112,7 @@ func (s *Store) Forwards() ([]Forward, error) {
 	out := []Forward{}
 	for rs.Next() {
 		var f Forward
-		if err := rs.Scan(&f.ID, &f.HostID, &f.Kind, &f.Listen, &f.Target, &f.Note, &f.Enabled); err != nil {
+		if err := rs.Scan(&f.ID, &f.Src, &f.Dst, &f.Socks, &f.Listen, &f.Target, &f.Note, &f.Enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -130,28 +164,29 @@ func (s *Server) stopForward(id int64) {
 	}
 }
 
-// runForward 一直跑到被停掉；监听失败、SSH 断开时隔一会儿重试。
+// runForward 一直跑到被停掉；监听失败、断线时隔一会儿重试，有客户端上线就马上试。
 func (s *Server) runForward(ctx context.Context, f Forward, run *forwardRun) {
 	wait := 2 * time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		var err error
-		if f.Kind == fwRemote {
-			err = s.serveRemote(ctx, f, run)
-		} else {
-			err = s.serveLocal(ctx, f, run)
-		}
+		changed := s.tun.changed()
+		err := s.serveForward(ctx, f, run)
 		if ctx.Err() != nil {
 			return
 		}
-		run.set("error", err)
-		log.Printf("转发 %d 出错: %v", f.ID, err)
+		if errors.Is(err, link.ErrOffline) {
+			run.set("waiting", nil)
+		} else {
+			run.set("error", err)
+			log.Printf("转发 %d 出错: %v", f.ID, err)
+		}
 		if time.Since(start) > time.Minute {
 			wait = 2 * time.Second
 		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-changed:
 		case <-time.After(wait):
 		}
 		wait = min(wait*2, time.Minute)
@@ -179,88 +214,101 @@ func acceptLoop(ctx context.Context, ln net.Listener, run *forwardRun, handle fu
 	}
 }
 
-func (s *Server) serveLocal(ctx context.Context, f Forward, run *forwardRun) error {
-	ln, err := net.Listen("tcp", f.Listen)
+func (s *Server) serveForward(ctx context.Context, f Forward, run *forwardRun) error {
+	ln, release, err := s.listenOn(ctx, f)
 	if err != nil {
-		return fmt.Errorf("监听不了 %s：%v", f.Listen, err)
+		return err
 	}
+	defer release()
 	return acceptLoop(ctx, ln, run, func(c net.Conn) {
 		target := f.Target
-		if f.Kind == fwDynamic {
-			_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+		if f.Socks {
+			t := time.AfterFunc(20*time.Second, func() { c.Close() })
 			var err error
-			if target, err = socksRequest(c); err != nil {
+			target, err = socksRequest(c)
+			if !t.Stop() || err != nil {
 				return
 			}
 		}
-		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		sc, release, err := s.acquire(dctx, f.HostID, nil)
-		if err != nil {
-			run.set("error", err)
-			if f.Kind == fwDynamic {
-				socksReply(c, 1)
-			}
-			return
-		}
-		defer release()
-		up, err := sc.client.DialContext(dctx, "tcp", target)
-		if f.Kind == fwDynamic {
+		up, release, err := s.dialFrom(ctx, f.Dst, target)
+		if f.Socks {
 			code := byte(0)
 			if err != nil {
 				code = 5
 			}
 			socksReply(c, code)
-			_ = c.SetDeadline(time.Time{})
 		}
 		if err != nil {
-			if f.Kind == fwLocal {
-				run.set("on", fmt.Errorf("服务器连不到 %s：%v", target, err))
+			if !f.Socks || errors.Is(err, errNoRoute) {
+				run.set("on", fmt.Errorf("连不到 %s：%w", target, err))
 			}
 			return
 		}
+		defer release()
 		run.set("on", nil)
-		pipe(c, up)
+		link.Pipe(c, up)
 	})
 }
 
-func (s *Server) serveRemote(ctx context.Context, f Forward, run *forwardRun) error {
-	sc, release, err := s.acquire(ctx, f.HostID, nil)
-	if err != nil {
-		return err
+// listenOn 在 f.Src 上监听；监听关掉之后调用 release。
+func (s *Server) listenOn(ctx context.Context, f Forward) (ln net.Listener, release func(), err error) {
+	release = func() {}
+	switch f.Src[0] {
+	case 'h':
+		var sc *sshConn
+		if sc, release, err = s.acquire(ctx, nodeID(f.Src), nil); err != nil {
+			return nil, nil, err
+		}
+		if ln, err = sc.client.Listen("tcp", f.Listen); err != nil {
+			release()
+		}
+	case 'c':
+		var p *link.Peer
+		if p, err = s.tun.peer(nodeID(f.Src)); err == nil {
+			ln, err = p.Listen(f.ID, f.Listen)
+		}
+	default:
+		ln, err = net.Listen("tcp", f.Listen)
 	}
-	defer release()
-	ln, err := sc.client.Listen("tcp", f.Listen)
-	if err != nil {
-		return fmt.Errorf("服务器上监听不了 %s：%v", f.Listen, err)
+	if errors.Is(err, link.ErrOffline) {
+		return nil, nil, err
 	}
-	return acceptLoop(ctx, ln, run, func(c net.Conn) {
-		up, err := net.DialTimeout("tcp", f.Target, 15*time.Second)
+	if err != nil {
+		return nil, nil, fmt.Errorf("监听不了 %s：%w", f.Listen, err)
+	}
+	return ln, release, nil
+}
+
+// errNoRoute 表示出口本身连不上，和目标地址无关。
+var errNoRoute = errors.New("出口连不上")
+
+// dialFrom 从 node 那边连 target；用完调用 release。
+func (s *Server) dialFrom(ctx context.Context, node, target string) (c net.Conn, release func(), err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	release = func() {}
+	switch node[0] {
+	case 'h':
+		sc, done, err := s.acquire(ctx, nodeID(node), nil)
 		if err != nil {
-			run.set("on", fmt.Errorf("本机连不到 %s：%v", f.Target, err))
-			return
+			return nil, nil, fmt.Errorf("%w：%w", errNoRoute, err)
 		}
-		run.set("on", nil)
-		pipe(c, up)
-	})
-}
-
-// pipe 双向转发；一边发完了只关对面的写方向，另一个方向继续收。
-func pipe(a, b net.Conn) {
-	defer b.Close()
-	copyHalf := func(dst, src net.Conn, done chan<- struct{}) {
-		_, err := io.Copy(dst, src)
-		cw, ok := dst.(interface{ CloseWrite() error })
-		if err != nil || !ok || cw.CloseWrite() != nil {
-			dst.Close()
+		if c, err = sc.client.DialContext(ctx, "tcp", target); err != nil {
+			done()
+			return nil, nil, err
 		}
-		done <- struct{}{}
+		return c, done, nil
+	case 'c':
+		p, err := s.tun.peer(nodeID(node))
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w：%w", errNoRoute, err)
+		}
+		c, err = p.Dial(ctx, target)
+		return c, release, err
 	}
-	done := make(chan struct{}, 2)
-	go copyHalf(a, b, done)
-	go copyHalf(b, a, done)
-	<-done
-	<-done
+	var d net.Dialer
+	c, err = d.DialContext(ctx, "tcp", target)
+	return c, release, err
 }
 
 // socksRequest 做完 SOCKS5 的握手（无认证、只支持 CONNECT），返回要连的地址。
@@ -354,7 +402,12 @@ func (s *Server) listForwards(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.fw.mu.Unlock()
-	writeJSON(w, map[string]any{"forwards": list})
+	clients, err := s.clients()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"forwards": list, "clients": clients})
 }
 
 func (s *Server) addForward(w http.ResponseWriter, r *http.Request) {
@@ -363,8 +416,23 @@ func (s *Server) addForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bad := func(err error) { writeError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error()) }
-	if _, err := s.st.Host(f.HostID); err != nil {
-		bad(err)
+	for _, node := range []string{f.Src, f.Dst} {
+		var err error
+		switch {
+		case !nodeRe.MatchString(node):
+			err = errors.New("入口或出口不对")
+		case node[0] == 'h':
+			_, err = s.st.Host(nodeID(node))
+		case node[0] == 'c':
+			err = s.st.clientExists(nodeID(node))
+		}
+		if err != nil {
+			bad(err)
+			return
+		}
+	}
+	if f.Src == f.Dst {
+		bad(errors.New("入口和出口不能是同一台机器"))
 		return
 	}
 	var err error
@@ -372,26 +440,21 @@ func (s *Server) addForward(w http.ResponseWriter, r *http.Request) {
 		bad(err)
 		return
 	}
-	switch f.Kind {
-	case fwLocal, fwRemote:
-		if f.Target, err = normAddr(f.Target, "目标地址"); err != nil {
-			bad(err)
-			return
-		}
-	case fwDynamic:
-		f.Target = ""
+	kind := "tcp"
+	if f.Socks {
+		kind, f.Target = "dynamic", ""
 		host, _, _ := net.SplitHostPort(f.Listen)
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			bad(errors.New("SOCKS5 代理没有密码，只能监听 127.0.0.1"))
 			return
 		}
-	default:
-		bad(errors.New("转发类型不对"))
+	} else if f.Target, err = normAddr(f.Target, "目标地址"); err != nil {
+		bad(err)
 		return
 	}
 	f.Note, f.Enabled = truncRunes(strings.TrimSpace(f.Note), 200), true
-	res, err := s.st.db.Exec(`INSERT INTO forwards (host_id, kind, listen, target, note, enabled) VALUES (?,?,?,?,?,1)`,
-		f.HostID, f.Kind, f.Listen, f.Target, f.Note)
+	res, err := s.st.db.Exec(`INSERT INTO forwards (host_id, src, dst, kind, listen, target, note, enabled) VALUES (0,?,?,?,?,?,?,1)`,
+		f.Src, f.Dst, kind, f.Listen, f.Target, f.Note)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -452,16 +515,17 @@ func (s *Server) deleteForward(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
-func (s *Server) removeForwardsOf(hostID int64) error {
+// removeForwardsOf 删掉以 node 为入口或出口的转发。
+func (s *Server) removeForwardsOf(node string) error {
 	list, err := s.st.Forwards()
 	if err != nil {
 		return err
 	}
 	for _, f := range list {
-		if f.HostID == hostID {
+		if f.Src == node || f.Dst == node {
 			s.stopForward(f.ID)
 		}
 	}
-	_, err = s.st.db.Exec(`DELETE FROM forwards WHERE host_id = ?`, hostID)
+	_, err = s.st.db.Exec(`DELETE FROM forwards WHERE src = ? OR dst = ?`, node, node)
 	return err
 }

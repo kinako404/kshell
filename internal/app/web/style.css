@@ -684,3 +684,6 @@ dialog.dialog .mcp-pick select { width: auto; }
 .bm-state.starting, .bm-state.working { color: var(--warn); }
 .bm-state.failed, .bm-state.asking { color: var(--danger); }
 .bm-item pre { max-height: 40vh; overflow: auto; margin: 0; padding: 6px 12px 8px 27px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; }
+
+.fw-title { margin: 14px 0 6px; font-size: 14px; }
+.link-cmd { margin: 6px 0; padding: 8px 10px; background: var(--code-bg); border-radius: 5px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }

@@ -272,7 +272,7 @@ func (a *Auth) guardAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		web := strings.HasPrefix(path, "/api/")
-		machine := path == "/mcp" || strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(path, "/agentlink/")
+		machine := path == "/mcp" || path == "/tunnel" || strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(path, "/agentlink/")
 		if !web && !machine || publicAPI[path] {
 			next.ServeHTTP(w, r)
 			return
