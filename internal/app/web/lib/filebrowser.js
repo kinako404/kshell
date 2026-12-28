@@ -61,6 +61,14 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
+// allFavs are the favourite folders by server, shared by its tabs; favschange
+// on window tells them to redraw.
+const allFavs = new Map();
+function setFavs(hostId, favs) {
+  allFavs.set(hostId, favs);
+  window.dispatchEvent(new Event('favschange'));
+}
+
 export function fmtBytes(n) {
   if (!Number.isFinite(n)) return '—';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -107,6 +115,57 @@ export function createFileBrowser(hostId, opts = {}) {
     h('table', null, h('thead', null, h('tr', null, h('th', null, '名称'), h('th', { class: 'num' }, '大小'), h('th', { class: 'num' }, '修改时间'))), tbody));
   const setStatus = (...nodes) => mount(status, ...nodes);
 
+  // The favourites pop up over their button in the bottom right corner.
+  const favList = h('div', { class: 'fb-fav-list' });
+  const favHere = h('button', { type: 'button', class: 'small', onclick: () => toggleFav(cwd) });
+  const favPop = h('div', { class: 'fb-favs', popover: 'auto', 'aria-label': '收藏的文件夹' },
+    h('div', { class: 'fb-fav-head' }, h('strong', null, '收藏的文件夹'), favHere), favList);
+  const favBtn = h('button', { type: 'button', class: 'small fb-fav-btn', title: '收藏的文件夹' });
+  favBtn.popoverTargetElement = favPop;
+  favPop.addEventListener('beforetoggle', (e) => {
+    favBtn.classList.toggle('open', e.newState === 'open');
+    if (e.newState !== 'open') return;
+    const r = favBtn.getBoundingClientRect();
+    favPop.style.right = `${window.innerWidth - r.right}px`;
+    favPop.style.bottom = `${window.innerHeight - r.top + 6}px`;
+    favPop.style.maxHeight = `${r.top - 14}px`;
+    loadFavs();
+  });
+  const favs = () => allFavs.get(hostId) || [];
+
+  function renderFavs() {
+    const here = favs().includes(cwd);
+    favBtn.textContent = `${here ? '★' : '☆'} 收藏`;
+    favHere.textContent = here ? '取消收藏当前' : '+ 收藏当前';
+    favHere.disabled = !cwd;
+    mount(favList, favs().length ? favs().map((p) => h('div', { class: `fb-fav${p === cwd ? ' current' : ''}` },
+      h('button', { type: 'button', class: 'fb-fav-go', title: p, onclick: () => { favPop.hidePopover(); load(p); } },
+        h('span', null, `📁 ${p === '/' ? '/' : baseName(p)}`), h('span', { class: 'hint' }, p)),
+      h('button', { type: 'button', class: 'fb-fav-del', title: '取消收藏', 'aria-label': `取消收藏 ${p}`, onclick: () => toggleFav(p) }, '×')))
+      : h('p', { class: 'hint' }, '还没有收藏。打开常用的文件夹，点上面的“收藏当前”，或者右键文件夹收藏。'));
+  }
+  window.addEventListener('favschange', renderFavs);
+
+  async function loadFavs() {
+    try {
+      setFavs(hostId, (await get(`files/${hostId}/favs`)).favs);
+    } catch (err) {
+      setStatus(errorBox(err));
+    }
+  }
+
+  async function toggleFav(p) {
+    const had = favs().includes(p);
+    try {
+      const res = await (had ? del(`files/${hostId}/favs?path=${encodeURIComponent(p)}`) : post(`files/${hostId}/favs`, { path: p }));
+      setFavs(hostId, res.favs);
+      setStatus(`${had ? '已取消收藏' : '已收藏'} ${p}`);
+    } catch (err) {
+      setStatus(errorBox(err));
+    }
+  }
+  const favItem = (p) => [favs().includes(p) ? '取消收藏' : '收藏', () => toggleFav(p)];
+
   async function copyPath(p) {
     try {
       await copyText(p);
@@ -123,6 +182,7 @@ export function createFileBrowser(hostId, opts = {}) {
       ['打开', () => load(p)],
       opts.onCd ? ['在终端 cd 到这里', () => opts.onCd(p)] : null,
       ['复制路径', () => copyPath(p)],
+      favItem(p),
       ['-'],
       ['刷新这一层', () => tree.refresh(p)],
     ]),
@@ -140,7 +200,7 @@ export function createFileBrowser(hostId, opts = {}) {
       pathInput,
       h('button', { type: 'button', class: 'small', title: '刷新', onclick: () => load(cwd || pathInput.value.trim()) }, '刷新'),
       h('button', { type: 'button', class: 'small primary', onclick: () => fileInput.click() }, '上传')),
-    main, jobList, status, fileInput);
+    main, jobList, h('div', { class: 'fb-foot' }, status, favBtn, favPop), fileInput);
 
   // applyTree lays the tree out: beside the list at its saved width when the
   // browser is wide; otherwise below it at its saved height, or hidden with
@@ -257,6 +317,7 @@ export function createFileBrowser(hostId, opts = {}) {
 
   const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
   const within = (p, dir) => p === dir || p.startsWith(dir + '/');
+  renderFavs();
 
   // moveInto moves paths into folder to. Folders ask first: one slip in the
   // tree could move a system folder.
@@ -539,9 +600,9 @@ export function createFileBrowser(hostId, opts = {}) {
     const cd = opts.onCd;
     if (!e) {
       showMenu(ev, [['上传文件到这里', () => fileInput.click()], ...createItems(), ['刷新', () => load(cwd)],
-        ['复制当前路径', () => copyPath(cwd)], cd ? ['在终端 cd 到这里', () => cd(cwd)] : null]);
+        ['复制当前路径', () => copyPath(cwd)], favItem(cwd), cd ? ['在终端 cd 到这里', () => cd(cwd)] : null]);
     } else if (e.dir) {
-      showMenu(ev, [['打开', () => load(p)], cd ? ['在终端 cd 到这里', () => cd(p)] : null, ['复制路径', () => copyPath(p)],
+      showMenu(ev, [['打开', () => load(p)], cd ? ['在终端 cd 到这里', () => cd(p)] : null, ['复制路径', () => copyPath(p)], favItem(p),
         ['重命名 / 移动', () => rename(e)], ['打包下载（tar.gz）', () => downloadDir(p)], ...permItems(e), ['-'], ['删除', () => remove(e), 'danger']]);
     } else {
       const k = mediaKind(e.name);
@@ -568,6 +629,7 @@ export function createFileBrowser(hostId, opts = {}) {
 
   function render() {
     pathInput.value = cwd;
+    renderFavs();
     picked = new Set(entries.map((e) => e.name).filter((n) => picked.has(n)));
     mount(tbody, cwd !== '/' ? h('tr', { class: 'fb-row', 'data-dir': parent(cwd), ondblclick: () => load(parent(cwd)) },
       h('td', { colspan: '3' }, h('button', { type: 'button', class: 'link fb-name', onclick: () => load(parent(cwd)) }, '📁 ..'))) : null,
@@ -623,7 +685,10 @@ export function createFileBrowser(hostId, opts = {}) {
       const res = await get(`files/${hostId}/list${p ? '?path=' + encodeURIComponent(p) : ''}`);
       if (seq !== loadSeq) return;
       const changed = res.path !== cwd;
-      if (!cwd) resumeJobs().catch(() => {});
+      if (!cwd) {
+        resumeJobs().catch(() => {});
+        loadFavs();
+      }
       if (changed) picked.clear();
       cwd = res.path;
       entries = res.entries;
@@ -770,6 +835,7 @@ export function createFileBrowser(hostId, opts = {}) {
     // the browser goes away.
     dispose: () => {
       disposed = true;
+      window.removeEventListener('favschange', renderFavs);
       clearTimeout(jobTimer);
       for (const d of [...docs.values()]) d.win.close(true);
     },

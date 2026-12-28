@@ -346,7 +346,7 @@ func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	for _, q := range []string{`DELETE FROM host_keys WHERE host_id = ?`, `DELETE FROM hosts WHERE id = ?`} {
+	for _, q := range []string{`DELETE FROM host_keys WHERE host_id = ?`, `DELETE FROM fav_dirs WHERE host_id = ?`, `DELETE FROM hosts WHERE id = ?`} {
 		if _, err := s.st.db.Exec(q, id); err != nil {
 			s.fail(w, err)
 			return

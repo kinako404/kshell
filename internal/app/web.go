@@ -127,6 +127,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/quickcmds", s.quickCmdsPut)
 
 	mux.HandleFunc("GET /api/files/{id}/list", s.listFiles)
+	mux.HandleFunc("GET /api/files/{id}/favs", s.listFavs)
+	mux.HandleFunc("POST /api/files/{id}/favs", s.addFav)
+	mux.HandleFunc("DELETE /api/files/{id}/favs", s.deleteFav)
 	mux.HandleFunc("GET /api/files/{id}/raw", s.rawFile)
 	mux.HandleFunc("GET /api/files/{id}/archive", s.archiveDir)
 	mux.HandleFunc("POST /api/files/{id}/upload", s.uploadFiles)

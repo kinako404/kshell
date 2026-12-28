@@ -33,7 +33,7 @@ For unattended installs set `KSHELL_MODE`, `KSHELL_ADDR`, `KSHELL_PASSWORD` (ran
 - Automatic proxy by the server's country or continent
 - Tabbed terminals that survive page reloads and reconnect after drops
 - Load, CPU, memory, processes, traffic, latency, disks and optional GPU
-- File tree, upload, download, drag to move (with progress across disks), permissions, text editor, image and video preview
+- File tree, favourite folders, upload, download, drag to move (with progress across disks), permissions, text editor, image and video preview
 - Quick commands and port forwarding and SOCKS5 between the kshell host, servers and computers running the client
 - Agents: a folder and any number of [omp](https://github.com/can1357/oh-my-pi) conversations per server, working in the terminal you are watching; one message to many servers
 - MCP: let Kimi Code, Claude Code, Codex or omp work on your servers from a pasted code, without addresses or passwords

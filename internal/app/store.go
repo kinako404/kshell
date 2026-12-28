@@ -47,7 +47,7 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + foldersSchema + proxiesSchema + geoSchema + mcpCodesSchema + clientsSchema); err != nil {
+	if _, err := db.Exec(schema + foldersSchema + proxiesSchema + geoSchema + mcpCodesSchema + clientsSchema + favDirsSchema); err != nil {
 		return nil, err
 	}
 	if err := migrateSessions(db); err != nil {

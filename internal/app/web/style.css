@@ -329,7 +329,22 @@ dialog.dialog input.perm-num { width: 64px; text-align: center; }
 .fb-name { white-space: nowrap; }
 button.fb-name { color: var(--text); text-align: left; }
 button.fb-name.dir { font-weight: 600; }
-.fb-status { flex: none; padding: 4px 8px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+.fb-foot { flex: none; display: flex; align-items: center; gap: 8px; padding-inline-end: 6px; border-top: 1px solid var(--border); }
+.fb-status { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; color: var(--muted); }
+.fb-fav-btn { flex: none; margin: 3px 0; white-space: nowrap; }
+.fb-fav-btn.open { border-color: var(--accent); color: var(--accent); }
+.fb-favs { position: fixed; inset: auto; margin: 0; width: min(380px, 94vw); padding: 0; background: var(--panel); color: var(--text); border: 1px solid var(--win-border); border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, .35); }
+.fb-favs:popover-open { display: flex; flex-direction: column; }
+.fb-fav-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.fb-fav-list { min-height: 0; overflow: auto; padding: 4px; }
+.fb-fav-list > p { margin: 8px; }
+.fb-fav { display: flex; align-items: center; border-radius: 5px; }
+.fb-fav:hover { background: var(--code-bg); }
+.fb-fav.current { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.fb-fav-go { flex: 1; min-width: 0; display: grid; padding: 5px 8px; border: none; background: none; text-align: start; }
+.fb-fav-go > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-fav-del { flex: none; padding: 4px 10px; border: none; background: none; color: var(--muted); }
+.fb-fav-del:hover { color: var(--danger); }
 .fb-status progress { width: 40%; vertical-align: middle; }
 .fb-jobs { flex: none; }
 .fb-job { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 8px; font-size: 12px; border-top: 1px solid var(--border); }
