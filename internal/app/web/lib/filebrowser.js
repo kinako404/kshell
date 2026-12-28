@@ -20,8 +20,9 @@ import { openPermDialog, octal, rwx } from './perms.js';
 // the browser is tall (beside the terminal) the tree sits below the list,
 // resized by dragging its title bar and hideable; when it is wide (under
 // the terminal) the tree sits to the left of the list, as in FinalShell.
-// opts.onCd(dir), when given, adds “在终端 cd 到这里”; opts.hostName goes into
-// the titles of editor windows.
+// opts.onCd(dir), when given, adds “在终端 cd 到这里”; opts.onDir(dir) runs
+// when another folder is on show; opts.hostName goes into the titles of
+// editor windows.
 
 // TREE_KEY is the localStorage key for the tree's share of the height and
 // whether it is hidden (below the list), and its width (beside the list),
@@ -34,6 +35,7 @@ const TREE_KEY = 'kshell.fileTree';
 const DRAG = `application/x-kshell-${Math.random().toString(36).slice(2)}`;
 let dragging = null;
 const EXPAND_MS = 700;
+const POLL_MS = 1000;
 
 function treePrefs() {
   let p = null;
@@ -48,10 +50,12 @@ function treePrefs() {
 }
 
 // allDocs are the files open for editing in every file browser; leaving the
-// page with unsaved text in one of them asks first.
+// page with unsaved text in one of them, or while uploads are running (they
+// end with the page), asks first.
 const allDocs = new Set();
+let uploads = 0;
 window.addEventListener('beforeunload', (e) => {
-  if ([...allDocs].some((d) => d.ed.dirty())) {
+  if (uploads || [...allDocs].some((d) => d.ed.dirty())) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -97,6 +101,7 @@ export function createFileBrowser(hostId, opts = {}) {
   const pathInput = h('input', { class: 'mono fb-path', spellcheck: 'false', title: '输入路径后回车；点一下全选，方便复制或整段换掉' });
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
   const status = h('div', { class: 'fb-status' });
+  const jobList = h('div', { class: 'fb-jobs' });
   const tbody = h('tbody');
   const listWrap = h('div', { class: 'fb-list' },
     h('table', null, h('thead', null, h('tr', null, h('th', null, '名称'), h('th', { class: 'num' }, '大小'), h('th', { class: 'num' }, '修改时间'))), tbody));
@@ -133,9 +138,9 @@ export function createFileBrowser(hostId, opts = {}) {
     h('div', { class: 'fb-toolbar' },
       h('button', { type: 'button', class: 'small', title: '上一级', onclick: () => load(parent(cwd)) }, '↑'),
       pathInput,
-      h('button', { type: 'button', class: 'small', title: '刷新', onclick: () => load(cwd) }, '刷新'),
+      h('button', { type: 'button', class: 'small', title: '刷新', onclick: () => load(cwd || pathInput.value.trim()) }, '刷新'),
       h('button', { type: 'button', class: 'small primary', onclick: () => fileInput.click() }, '上传')),
-    main, status, fileInput);
+    main, jobList, status, fileInput);
 
   // applyTree lays the tree out: beside the list at its saved width when the
   // browser is wide; otherwise below it at its saved height, or hidden with
@@ -268,25 +273,115 @@ export function createFileBrowser(hostId, opts = {}) {
     let result;
     let next = cwd;
     try {
+      let res;
       try {
-        await send(false);
+        res = await send(false);
       } catch (err) {
         if (err.code !== 'EXISTS') throw err;
         if (!(await ask({ title: '移动', message: `${err.message}，要覆盖吗？`, confirmText: '覆盖', danger: true }))) {
           setStatus('已取消移动');
           return;
         }
-        await send(true);
+        res = await send(true);
       }
-      result = `已移动 ${what} 到 ${to}`;
-      const moved = paths.find((p) => within(cwd, p));
-      if (moved) next = join(to, baseName(moved)) + cwd.slice(moved.length);
+      if (res.job) {
+        addJob({ id: res.job, from: paths, to }, what);
+        result = res.moved ? `已移动 ${res.moved} 项，其余的跨磁盘，正在拷贝` : '跨磁盘移动，正在拷贝，关掉网页也会继续';
+      } else {
+        result = `已移动 ${what} 到 ${to}`;
+        next = movedTo(paths, to);
+      }
     } catch (err) {
       result = errorBox(err);
     }
+    await afterMove(paths, to, next, result);
+  }
+
+  // movedTo is where the folder on show is after paths moved into to.
+  function movedTo(paths, to) {
+    const moved = paths.find((p) => within(cwd, p));
+    return moved ? join(to, baseName(moved)) + cwd.slice(moved.length) : cwd;
+  }
+
+  async function afterMove(paths, to, next, result) {
     await load(next);
     for (const p of new Set([to, ...paths.map(parent)])) if (p !== cwd) tree.refresh(p);
     setStatus(result);
+  }
+
+  // jobs are the moves to another disk that the server is still copying, by
+  // id, each with a row of its own above the status line.
+  const jobs = new Map();
+  let jobTimer = 0;
+  let disposed = false;
+
+  function addJob({ id, from, to }, what = from.length === 1 ? baseName(from[0]) : `${from.length} 项`) {
+    if (jobs.has(id)) return;
+    const bar = h('progress', { max: '100', 'aria-label': `移动 ${what}` });
+    const text = h('span', { class: 'fb-job-text' }, '正在统计大小…');
+    const stop = h('button', {
+      type: 'button', class: 'small',
+      onclick: () => {
+        stop.disabled = true;
+        del(`files/${hostId}/moves/${id}`).catch((err) => {
+          stop.disabled = false;
+          setStatus(errorBox(err));
+        });
+      },
+    }, '取消');
+    const row = h('div', { class: 'fb-job' }, h('span', { class: 'fb-job-name', title: `${from.join('\n')}\n→ ${to}` }, `${what} → ${to}`), bar, text, stop);
+    jobs.set(id, { from, to, what, bar, text, stop, row, seen: [] });
+    jobList.append(row);
+    clearTimeout(jobTimer);
+    jobTimer = setTimeout(pollJobs, POLL_MS / 4);
+  }
+
+  function showJob(j, m) {
+    if (m.state === 'finishing') {
+      j.stop.disabled = true;
+      j.bar.value = 100;
+      j.text.textContent = '拷完了，正在删除原来的…';
+      return;
+    }
+    if (!m.total) return;
+    j.seen = [...j.seen, { at: performance.now(), done: m.done }].slice(-6);
+    const [first] = j.seen;
+    const last = j.seen.at(-1);
+    const speed = last.done > first.done ? ` · ${fmtBytes(Math.round((last.done - first.done) / (last.at - first.at) * 1000))}/s` : '';
+    // the size on disk is only known roughly, so 100 waits for the end
+    const pct = Math.min(99, Math.floor(m.done / m.total * 100));
+    j.bar.value = pct;
+    j.text.textContent = `${pct}% · ${fmtBytes(m.done)} / ${fmtBytes(m.total)}${speed}`;
+  }
+
+  async function pollJobs() {
+    try {
+      const { moves } = await get(`files/${hostId}/moves`);
+      for (const [id, j] of [...jobs]) {
+        const m = moves.find((x) => x.id === id);
+        if (m && ['running', 'finishing'].includes(m.state)) {
+          showJob(j, m);
+          continue;
+        }
+        jobs.delete(id);
+        j.row.remove();
+        const done = m && m.state === 'done';
+        const result = done ? `已移动 ${j.what} 到 ${j.to}`
+          : m && m.state === 'canceled' ? `已取消移动 ${j.what}，原来的文件没动`
+            : errorBox({ message: m ? `移动 ${j.what} 失败：${m.error}` : `移动 ${j.what} 中断了：kshell 重启过，看一下文件还在哪边` });
+        if (!disposed) await afterMove(j.from, j.to, done ? movedTo(j.from, j.to) : cwd, result);
+      }
+    } catch {
+      // kshell is out of reach; the copy goes on without us
+    }
+    clearTimeout(jobTimer);
+    if (jobs.size && !disposed) jobTimer = setTimeout(pollJobs, POLL_MS);
+  }
+
+  // resumeJobs shows the moves started before the page was opened.
+  async function resumeJobs() {
+    const { moves } = await get(`files/${hostId}/moves`);
+    for (const m of moves) if (['running', 'finishing'].includes(m.state)) addJob(m);
   }
 
   function startDrag(ev, paths, folder) {
@@ -528,14 +623,20 @@ export function createFileBrowser(hostId, opts = {}) {
       const res = await get(`files/${hostId}/list${p ? '?path=' + encodeURIComponent(p) : ''}`);
       if (seq !== loadSeq) return;
       const changed = res.path !== cwd;
+      if (!cwd) resumeJobs().catch(() => {});
       if (changed) picked.clear();
       cwd = res.path;
       entries = res.entries;
+      if (changed && opts.onDir) opts.onDir(cwd);
       render();
       if (changed) listWrap.scrollTop = 0;
       tree.reveal(cwd, entries.filter((e) => e.dir));
     } catch (err) {
       if (seq !== loadSeq) return;
+      if (!cwd && p && err.code === 'FILE') { // the folder left open last time is gone
+        await doLoad('');
+        return;
+      }
       if (cwd) render();
       else pathInput.value = p || '';
       setStatus(errorBox(err));
@@ -566,6 +667,7 @@ export function createFileBrowser(hostId, opts = {}) {
       bar.value = (e.loaded / e.total) * 100;
       label.textContent = ` 上传 ${names}：${fmtBytes(e.loaded)} / ${fmtBytes(total)}`;
     };
+    xhr.onloadend = () => { uploads--; };
     xhr.onload = () => {
       let data = null;
       try {
@@ -587,6 +689,7 @@ export function createFileBrowser(hostId, opts = {}) {
       else setStatus(done);
     };
     xhr.onerror = () => setStatus(errorBox({ message: '上传失败：网络断了' }));
+    uploads++;
     xhr.send(fd);
   }
 
@@ -663,8 +766,11 @@ export function createFileBrowser(hostId, opts = {}) {
     load,
     // unsaved counts the open documents with changes not saved yet.
     unsaved: () => [...docs.values()].filter((d) => d.ed.dirty()).length,
-    // dispose closes the open documents, when the browser goes away.
+    // dispose closes the open documents and stops asking after moves, when
+    // the browser goes away.
     dispose: () => {
+      disposed = true;
+      clearTimeout(jobTimer);
       for (const d of [...docs.values()]) d.win.close(true);
     },
   };

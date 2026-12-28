@@ -276,8 +276,32 @@ function dragTab(t, down) {
   on('pointercancel', end);
 }
 
+// What a reload brings back besides the shells themselves: the tab on screen
+// (of this browser window) and each tab's folder in the file list, both by
+// session. Nothing is saved while the tabs are still being put back.
+
+const ACTIVE_KEY = 'kshell.activeTab';
+const DIRS_KEY = 'kshell.tabDirs';
+let restoring = false;
+
+function savedDirs() {
+  try {
+    return JSON.parse(localStorage.getItem(DIRS_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDir(t) {
+  if (t.sessionId && t.dir) localStorage.setItem(DIRS_KEY, JSON.stringify({ ...savedDirs(), [t.sessionId]: t.dir }));
+}
+
+function saveActive() {
+  if (!restoring && active && active.sessionId) sessionStorage.setItem(ACTIVE_KEY, active.sessionId);
+}
+
 function renderTabs() {
-  if (tabs.length) localStorage.setItem(ORDER_KEY, JSON.stringify(tabs.map((t) => t.sessionId).filter(Boolean)));
+  if (tabs.length && !restoring) localStorage.setItem(ORDER_KEY, JSON.stringify(tabs.map((t) => t.sessionId).filter(Boolean)));
   mount(tabBar, tabs.map((t, i) => h('div', {
     class: `term-tab${t === active ? ' active' : ''}${t === dragged ? ' dragging' : ''}`,
     title: `${t.title}\n${t.sub}`,
@@ -313,6 +337,7 @@ function markUsed(t) {
 
 function activate(t) {
   active = t;
+  saveActive();
   t.used = 0;
   markUsed(t);
   for (const x of tabs) {
@@ -465,6 +490,8 @@ function connect(t) {
     }
     if (m.type === 'ready') {
       t.sessionId = m.session;
+      saveDir(t);
+      saveActive();
       // an existing shell sends its recent output next: start from a clean
       // terminal so what is already on screen is not shown twice
       if (m.resumed) t.term.reset();
@@ -587,13 +614,20 @@ function hostBox(t, x) {
 
 // openTab adds a tab on server x; with sessionId it attaches to that shell
 // on the server instead of starting a new one. A quiet tab stays behind the
-// one on screen.
-async function openTab(x, sessionId = '', quiet = false) {
-  const t = { id: ++seq, hostId: x.id, state: 'wait', sessionId, title: x.name, sub: addrOf(x) };
+// one on screen. dir is the folder its file list starts in, '' for home.
+async function openTab(x, sessionId = '', quiet = false, dir = '') {
+  const t = { id: ++seq, hostId: x.id, state: 'wait', sessionId, dir, title: x.name, sub: addrOf(x) };
   t.mon = createSysMonitor(x.id);
   t.side = h('div', { class: 'side-tab' }, hostBox(t, x), t.mon.el);
   t.status = h('div', { class: 'term-status' });
-  t.files = createFileBrowser(x.id, { hostName: x.name, onCd: (dir) => typeCommand(t, `cd ${shellQuote(dir)}\r`) });
+  t.files = createFileBrowser(x.id, {
+    hostName: x.name,
+    onCd: (to) => typeCommand(t, `cd ${shellQuote(to)}\r`),
+    onDir: (to) => {
+      t.dir = to;
+      saveDir(t);
+    },
+  });
   t.quick = createQuickPanel((c) => runQuick(t, c));
   const content = { files: t.files.el, cmds: t.quick.el, agent: null };
   t.dockTabs = DOCK_TABS.map(([key, text]) => [key,
@@ -658,7 +692,7 @@ async function openTab(x, sessionId = '', quiet = false) {
   t.ro = new ResizeObserver(() => fitTab(t));
   t.ro.observe(shellBox);
   connect(t);
-  t.files.load();
+  t.files.load(t.dir);
   if (t === active) t.term.focus();
 }
 
@@ -726,18 +760,24 @@ window.addEventListener('batchsent', watchBatch);
 // connection manager opens.
 async function restoreTabs() {
   const order = savedOrder();
+  const dirs = savedDirs();
+  const last = sessionStorage.getItem(ACTIVE_KEY);
+  restoring = true;
   const place = (s) => (order.includes(s.id) ? order.indexOf(s.id) : order.length);
   try {
     const [ses, res] = await Promise.all([get('term/sessions'), get('hosts')]);
+    localStorage.setItem(DIRS_KEY, JSON.stringify(Object.fromEntries(ses.sessions.filter((s) => dirs[s.id]).map((s) => [s.id, dirs[s.id]]))));
     for (const s of ses.sessions.sort((a, b) => place(a) - place(b))) {
       const x = res.hosts.find((v) => v.id === s.host_id);
-      if (x && !tabs.some((t) => t.sessionId === s.id)) await openTab(x, s.id);
+      if (x && !tabs.some((t) => t.sessionId === s.id)) await openTab(x, s.id, false, dirs[s.id]);
     }
   } catch (err) {
     mount(panes.querySelector('.term-empty'), errorBox(err), h('button', { type: 'button', onclick: manager }, '打开连接管理器'));
     return;
+  } finally {
+    restoring = false;
   }
-  if (tabs.length) activate(tabs[0]);
+  if (tabs.length) activate(tabs.find((t) => t.sessionId === last) || tabs[0]);
   else if (!document.querySelector('dialog')) manager();
   watchBatch();
 }

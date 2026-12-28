@@ -309,7 +309,8 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request) {
 		s.agentStop(h.ID, "已关闭绑定 Agent")
 	}
 	if old.ID != 0 {
-		if old.Host != h.Host || old.Port != h.Port || old.JumpID != h.JumpID || old.ProxyID != h.ProxyID {
+		moved := old.Host != h.Host || old.Port != h.Port || old.JumpID != h.JumpID || old.ProxyID != h.ProxyID
+		if moved {
 			if err := s.st.forgetHostKey(h.ID); err != nil {
 				s.fail(w, err)
 				return
@@ -317,6 +318,9 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request) {
 		}
 		// 开着的终端留在旧连接上，之后新开的用新设置。
 		s.retire(h.ID)
+		if moved {
+			s.sm.forget(h.ID)
+		}
 	}
 	h.HasPassword = h.password != ""
 	writeJSON(w, map[string]any{"host": h})

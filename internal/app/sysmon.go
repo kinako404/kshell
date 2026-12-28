@@ -15,7 +15,8 @@ import (
 
 // 系统监控（终端页左边那一栏）：在服务器上起一个 sh 循环，每 2 秒把 /proc 和 cgroup 里的
 // 原始数字打出来，kshell解析、和上一帧相减得到 CPU、网速、各进程的 CPU。浏览器每 2 秒来取
-// 一次（GET /api/hosts/{id}/monitor）；20 秒没人取就把服务器上的循环停掉。
+// 一次（GET /api/hosts/{id}/monitor）；20 秒没人取就把服务器上的循环停掉，
+// 数据留着：再有人看时先给上次的（stale），新的一到就换掉。
 //
 // 服务器可能是容器，那时 /proc/stat、/proc/meminfo 是整台宿主机的，所以 CPU 和内存优先用
 // cgroup v2（cpu.stat / cpu.max、memory.current / memory.max），没有才退回 /proc。
@@ -157,7 +158,8 @@ type monSample struct {
 type sysMon struct {
 	id    int64
 	epoch int64
-	// lastPoll、lastGPU（最近一次有人要 GPU 数据）由 monManager.mu 保护。
+	// running、lastPoll、lastGPU（最近一次有人要 GPU 数据）由 monManager.mu 保护。
+	running  bool
 	lastPoll time.Time
 	lastGPU  time.Time
 
@@ -165,6 +167,7 @@ type sysMon struct {
 	seq     int64
 	samples []monSample
 	snap    *monSnapshot
+	stale   bool // snap 是上次停下之前的
 	err     string
 }
 
@@ -192,6 +195,10 @@ func (s *Server) sysMonitor(w http.ResponseWriter, r *http.Request) {
 	if m == nil {
 		m = &sysMon{id: id, epoch: time.Now().UnixMilli()}
 		s.sm.mons[id] = m
+	}
+	if !m.running {
+		m.running = true
+		m.resume(time.Since(m.lastPoll))
 		go s.runSysMon(m)
 	}
 	m.lastPoll = time.Now()
@@ -211,16 +218,34 @@ func (s *Server) sysMonitor(w http.ResponseWriter, r *http.Request) {
 			samples = append(samples, sm)
 		}
 	}
-	writeJSON(w, map[string]any{"epoch": m.epoch, "now": m.snap, "samples": samples, "error": m.err, "keep": monKeep})
+	writeJSON(w, map[string]any{"epoch": m.epoch, "now": m.snap, "samples": samples, "stale": m.stale, "error": m.err, "keep": monKeep})
 }
 
-// monIsIdle 报告是不是已经没有浏览器在看；remove 为真时顺手把它从表里拿掉。
-func (s *Server) monIsIdle(m *sysMon, remove bool) bool {
+// forget 丢掉一台服务器留着的数据，正在采的那份也不再给人看；它没人取，过一会儿自己停。
+func (mm *monManager) forget(id int64) {
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+	delete(mm.mons, id)
+}
+
+// resume 在停了 paused 之后重新开始采样；停得太久的话，旧曲线和新的接不上，不要了。
+func (m *sysMon) resume(paused time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stale, m.err = m.snap != nil, ""
+	if len(m.samples) > 0 && paused > monKeep*2*time.Second {
+		m.samples = nil
+		m.epoch = time.Now().UnixMilli()
+	}
+}
+
+// monIsIdle 报告是不是已经没有浏览器在看；stop 为真时顺手记下采样停了。
+func (s *Server) monIsIdle(m *sysMon, stop bool) bool {
 	s.sm.mu.Lock()
 	defer s.sm.mu.Unlock()
 	idle := time.Since(m.lastPoll) > monIdle
-	if idle && remove && s.sm.mons[m.id] == m {
-		delete(s.sm.mons, m.id)
+	if idle && stop {
+		m.running = false
 	}
 	return idle
 }
@@ -248,7 +273,7 @@ func (s *Server) runSysMon(m *sysMon) {
 		}
 		m.mu.Lock()
 		m.err = errString(err)
-		m.snap = nil
+		m.snap, m.stale = nil, false
 		m.mu.Unlock()
 		if time.Since(start) > time.Minute {
 			fails = 0
@@ -323,6 +348,7 @@ func (s *Server) sysMonSession(m *sysMon) error {
 				return
 			case <-t.C:
 				if s.monIsIdle(m, false) {
+					restart.Store(true) // 关的这一下正好又有人来看，就接着采
 					sess.Close()
 					return
 				}
@@ -373,7 +399,7 @@ func (s *Server) sysMonSession(m *sysMon) error {
 		if len(m.samples) > monKeep {
 			m.samples = append([]monSample(nil), m.samples[len(m.samples)-monKeep:]...)
 		}
-		m.snap = snap
+		m.snap, m.stale = snap, false
 		m.err = ""
 		m.mu.Unlock()
 	}

@@ -237,6 +237,7 @@ button.danger-solid { background: var(--danger); border-color: var(--danger); co
 .confirm-text p { margin: 6px 0; }
 
 .mon-body { display: flex; flex-direction: column; gap: 6px; }
+.mon-body.stale { opacity: .65; }
 .mon-msg { color: var(--muted); }
 .mon-msg .error { margin: 0 0 4px; padding: 4px 6px; overflow-wrap: anywhere; }
 .mon-head { line-height: 1.5; }
@@ -330,6 +331,11 @@ button.fb-name { color: var(--text); text-align: left; }
 button.fb-name.dir { font-weight: 600; }
 .fb-status { flex: none; padding: 4px 8px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .fb-status progress { width: 40%; vertical-align: middle; }
+.fb-jobs { flex: none; }
+.fb-job { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 8px; font-size: 12px; border-top: 1px solid var(--border); }
+.fb-job-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-job progress { flex: 1 1 120px; min-width: 80px; }
+.fb-job-text { color: var(--muted); font-variant-numeric: tabular-nums; }
 .fb-status .error { margin: 0; padding: 2px 6px; }
 .fb.fb-drop::after {
   content: '松开上传到当前文件夹'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;

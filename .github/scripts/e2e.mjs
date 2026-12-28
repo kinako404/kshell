@@ -73,6 +73,14 @@ for (const name of ['a', 'b c']) await api('POST', `${files}/touch`, { path: `${
 await api('POST', `${files}/move`, { from: [`${dir}/a`, `${dir}/b c`], to: `${dir}/to` });
 const moved = (await api('GET', `${files}/list?path=${encodeURIComponent(`${dir}/to`)}`)).entries.map((x) => x.name).sort();
 if (moved.join() !== 'a,b c') throw new Error('移动文件的结果不对：' + moved);
+const { job } = await api('POST', `${files}/move`, { from: [`${dir}/to`], to: '/dev/shm' });
+let state = job ? 'running' : 'done';
+for (let i = 0; i < 60 && ['running', 'finishing'].includes(state); i++) {
+  await new Promise((ok) => setTimeout(ok, 500));
+  state = (await api('GET', `${files}/moves`)).moves.find((x) => x.id === job).state;
+}
+if (state !== 'done') throw new Error('跨磁盘移动没有完成：' + state);
+await api('DELETE', `${files}/file?recursive=1&path=${encodeURIComponent('/dev/shm/to')}`);
 await api('DELETE', `${files}/file?recursive=1&path=${encodeURIComponent(dir)}`);
 console.log('ok 移动文件');
 await open(`agent/${hosts[0].id}/ws`, { name: 'omp', want: /omp|π|Welcome|provider/i });

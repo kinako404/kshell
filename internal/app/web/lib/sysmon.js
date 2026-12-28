@@ -5,7 +5,9 @@ import { get } from './api.js';
 // and load, CPU / memory / swap bars, the busiest processes, network speed
 // and SSH latency charts, and disk space. It asks kshell every 2 seconds
 // while it is on screen; kshell keeps the history, so a monitor that was
-// hidden for a while catches up on the samples it missed.
+// hidden for a while catches up on the samples it missed. After 20 seconds
+// with nobody looking kshell stops sampling; the last reading then stays on
+// show, dimmed, until the next one arrives.
 //
 // The GPU 监控 switch at the bottom adds what nvtop shows: per-card usage,
 // memory, temperature, power and fan, a usage / memory chart and the
@@ -363,7 +365,8 @@ export function createSysMonitor(hostId) {
     samples = samples.concat(res.samples).slice(-res.keep);
     if (samples.length) after = samples[samples.length - 1].seq;
     else after = 0;
-    now = res.now;
+    now = res.now || (res.error ? null : now);
+    content.classList.toggle('stale', !res.now || res.stale);
     if (res.error) {
       mount(msg, errorBox({ message: res.error }), h('div', { class: 'hint' }, '会自动重试'));
       msg.hidden = false;
@@ -398,6 +401,14 @@ export function createSysMonitor(hostId) {
     }
   }
 
+  // refresh asks right away, for when the monitor has just come on screen.
+  function refresh() {
+    skip = 0;
+    tick();
+  }
+  const onVisible = () => { if (!document.hidden) refresh(); };
+  document.addEventListener('visibilitychange', onVisible);
+
   const timer = setInterval(tick, POLL_MS);
   const ro = new ResizeObserver(() => {
     if (!now || !onScreen()) return;
@@ -420,12 +431,12 @@ export function createSysMonitor(hostId) {
 
   return {
     el,
-    // refresh asks right away, for when the column has just been shown.
-    refresh: tick,
+    refresh,
     stop() {
       stopped = true;
       clearInterval(timer);
       ro.disconnect();
+      document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('themechange', onTheme);
       gpuSubs.delete(onGpu);
     },

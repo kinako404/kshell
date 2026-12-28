@@ -335,6 +335,7 @@ func (s *Server) retire(id int64) {
 }
 
 func (s *Server) dropAll(id int64) {
+	s.sm.forget(id)
 	s.sftpDrop(id)
 	s.pool.mu.Lock()
 	list := append([]*sshConn(nil), s.pool.conns[id]...)

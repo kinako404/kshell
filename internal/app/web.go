@@ -31,6 +31,7 @@ type Server struct {
 	agentMu sync.Mutex // 管 agent 的文件夹和启动
 	convos  convoCache
 	batches *batchManager
+	moves   moveJobs
 }
 
 func newServer(ctx context.Context, addr, dataDir string, st *Store, auth *Auth) *Server {
@@ -128,6 +129,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/files/{id}/touch", s.makeFile)
 	mux.HandleFunc("POST /api/files/{id}/rename", s.renameFile)
 	mux.HandleFunc("POST /api/files/{id}/move", s.moveFiles)
+	mux.HandleFunc("GET /api/files/{id}/moves", s.listMoves)
+	mux.HandleFunc("DELETE /api/files/{id}/moves/{job}", s.cancelMove)
 	mux.HandleFunc("DELETE /api/files/{id}/file", s.deleteFile)
 	mux.HandleFunc("POST /api/files/{id}/chmod", s.chmodFile)
 	mux.HandleFunc("GET /api/files/{id}/text", s.readText)
