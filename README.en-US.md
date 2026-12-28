@@ -53,9 +53,11 @@ omp can run commands on the bound server with the rights of the SSH account you 
 
 Run `kshell-client` on your own computer to open ports from a server's private network on it. It needs one outgoing WebSocket to the panel and no public IP. In 端口转发, choose 添加客户端 for a token and the command to run, then 添加转发 with the computer as 入口 (where the port opens) and the server as 出口 (where connections leave).
 
+- Started without arguments it opens a window (a local page in Edge or Chrome) with the settings, status, open ports and log. Closing the window leaves it running with a tray icon; click the icon or start it again to get the window back. The icon's menu connects, disconnects and turns on starting at login. On Linux the desktop has to support StatusNotifierItem (GNOME needs the AppIndicator extension). With an address and token it runs in the terminal.
+- It can reach the panel through a SOCKS5 or HTTP proxy: choose it in the window, or use `-proxy socks5://user:password@host:port` or `KSHELL_PROXY`.
 - Builds for Windows (x64, ARM64) and Linux (x64, ARM64, ARMv7) are on the [releases page](https://github.com/kinako404/kshell/releases/latest). It reconnects by itself.
 - TCP port mappings only, no virtual network adapter.
-- To use a computer as 出口, start its client with `-lan`.
+- To use a computer as 出口, allow it in the client's window or start the client with `-lan`.
 - The panel decides which ports a client opens, so only run it for a panel you trust. Deleting the client revokes its token; emergency lockdown disconnects all clients. The IP allowlist does not apply to clients, HTTPS-only does.
 
 ## MCP

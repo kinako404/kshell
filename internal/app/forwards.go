@@ -250,6 +250,16 @@ func (s *Server) serveForward(ctx context.Context, f Forward, run *forwardRun) e
 	})
 }
 
+func (s *Server) nodeName(node string) string {
+	table := map[byte]string{'h': "hosts", 'c': "clients"}[node[0]]
+	if table == "" {
+		return "kshell 本机"
+	}
+	var name string
+	_ = s.st.db.QueryRow(`SELECT name FROM `+table+` WHERE id = ?`, nodeID(node)).Scan(&name)
+	return name
+}
+
 // listenOn 在 f.Src 上监听；监听关掉之后调用 release。
 func (s *Server) listenOn(ctx context.Context, f Forward) (ln net.Listener, release func(), err error) {
 	release = func() {}
@@ -265,7 +275,11 @@ func (s *Server) listenOn(ctx context.Context, f Forward) (ln net.Listener, rele
 	case 'c':
 		var p *link.Peer
 		if p, err = s.tun.peer(nodeID(f.Src)); err == nil {
-			ln, err = p.Listen(f.ID, f.Listen)
+			to := f.Target
+			if f.Socks {
+				to = "SOCKS5 代理"
+			}
+			ln, err = p.Listen(f.ID, f.Listen, s.nodeName(f.Dst)+" "+to)
 		}
 	default:
 		ln, err = net.Listen("tcp", f.Listen)

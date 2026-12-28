@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kshell 客户端</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <span id="dot" class="dot"></span>
+  <div><strong id="state" role="status">读取中…</strong><div id="detail" class="hint"></div></div>
+  <button id="quit" type="button" title="断开并退出；只是不想看到窗口的话，直接关掉就行，点托盘图标能再打开">退出程序</button>
+</header>
+<main>
+  <section id="ports-box" hidden>
+    <h2>这台电脑上打开的端口</h2>
+    <ul id="ports"></ul>
+    <p id="no-ports" class="hint">还没有端口。在面板的 端口转发 → 添加转发 里，入口选这台电脑。</p>
+  </section>
+  <form id="form">
+    <h2>连接设置</h2>
+    <label>面板地址<input id="url" placeholder="https://shell.example.com" autocomplete="off" spellcheck="false" required></label>
+    <label>令牌<input id="token" type="password" placeholder="KSlink-…，也可以把面板给的整条命令贴进来" autocomplete="off" spellcheck="false"></label>
+    <label>代理<select id="kind"><option value="none">不用代理</option><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select></label>
+    <div id="proxy" hidden>
+      <label>代理地址<input id="paddr" placeholder="127.0.0.1:1080" autocomplete="off" spellcheck="false"></label>
+      <div class="two">
+        <label>用户名（可不填）<input id="puser" autocomplete="off" spellcheck="false"></label>
+        <label>密码<input id="ppass" type="password" autocomplete="off"></label>
+      </div>
+    </div>
+    <label class="check"><input id="lan" type="checkbox"> 允许面板访问这台电脑能连到的地址（当出口用时才要勾）</label>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button id="stop" type="button" hidden>断开</button>
+      <button id="go" type="submit" class="primary">连接</button>
+    </div>
+  </form>
+  <label class="check auto"><input id="auto" type="checkbox"> 开机自动启动（登录后在后台运行，不打开窗口）</label>
+  <details><summary>日志</summary><pre id="log"></pre></details>
+</main>
+</body>
+</html>

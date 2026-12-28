@@ -76,6 +76,7 @@ func keyID(key ssh.PublicKey) string {
 type listenMsg struct {
 	ID   int64  `json:"id"`
 	Addr string `json:"addr"`
+	To   string `json:"to,omitempty"` // 通到哪里，给人看的
 }
 
 // Peer 是面板这头的一个在线客户端。
@@ -159,8 +160,8 @@ func (p *Peer) incoming(nc ssh.NewChannel) {
 	}
 }
 
-// Listen 让客户端监听 addr；id 由调用方定，同一个客户端上不能重复。
-func (p *Peer) Listen(id int64, addr string) (net.Listener, error) {
+// Listen 让客户端监听 addr；id 由调用方定，同一个客户端上不能重复。to 说明通到哪里，显示在客户端上。
+func (p *Peer) Listen(id int64, addr, to string) (net.Listener, error) {
 	l := &listener{p: p, id: id, addr: addr, ch: make(chan net.Conn), done: make(chan struct{})}
 	p.mu.Lock()
 	if p.listeners[id] != nil {
@@ -169,7 +170,7 @@ func (p *Peer) Listen(id int64, addr string) (net.Listener, error) {
 	}
 	p.listeners[id] = l
 	p.mu.Unlock()
-	msg, _ := json.Marshal(listenMsg{id, addr})
+	msg, _ := json.Marshal(listenMsg{id, addr, to})
 	ok, why, err := p.conn.SendRequest(reqListen, true, msg)
 	if err == nil && !ok {
 		err = errors.New(string(why))

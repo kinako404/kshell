@@ -1,10 +1,8 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -13,15 +11,15 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/net/proxy"
+	"kshell/internal/proxydial"
 )
 
 // 代理：连服务器时可以经过保存好的 SOCKS5 或 HTTP（CONNECT）代理。密码加密存放，
 // 接口只说有没有存。
 
 const (
-	proxySOCKS5 = "socks5"
-	proxyHTTP   = "http"
+	proxySOCKS5 = proxydial.SOCKS5
+	proxyHTTP   = proxydial.HTTP
 )
 
 type Proxy struct {
@@ -102,66 +100,16 @@ func (s *Store) Proxy(id int64) (Proxy, error) {
 
 // dial 经过代理连到 addr。
 func (p Proxy) dial(ctx context.Context, addr string) (net.Conn, error) {
-	via := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
-	fail := func(err error) error { return fmt.Errorf("经代理“%s”连不到 %s：%w", p.Name, addr, err) }
-	if p.Kind == proxySOCKS5 {
-		var auth *proxy.Auth
-		if p.User != "" || p.password != "" {
-			auth = &proxy.Auth{User: p.User, Password: p.password}
-		}
-		d, err := proxy.SOCKS5("tcp", via, auth, &net.Dialer{})
-		if err != nil {
-			return nil, fail(err)
-		}
-		conn, err := d.(proxy.ContextDialer).DialContext(ctx, "tcp", addr)
-		if err != nil {
-			if strings.Contains(err.Error(), "authentication") {
-				return nil, fatalError{fail(errors.New("代理的用户名或密码不对"))}
-			}
-			return nil, fail(err)
-		}
+	conn, err := proxydial.Dial(ctx, p.Kind, net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), p.User, p.password, addr)
+	if err == nil {
 		return conn, nil
 	}
-
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", via)
-	if err != nil {
-		return nil, fail(err)
+	failed := fmt.Errorf("经代理“%s”连不到 %s：%w", p.Name, addr, err)
+	if errors.Is(err, proxydial.ErrAuth) {
+		return nil, fatalError{failed}
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	req := &http.Request{Method: http.MethodConnect, Host: addr, Header: http.Header{}}
-	head := "CONNECT " + addr + " HTTP/1.1\r\nHost: " + addr + "\r\n"
-	if p.User != "" || p.password != "" {
-		head += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(p.User+":"+p.password)) + "\r\n"
-	}
-	br := bufio.NewReader(conn)
-	var resp *http.Response
-	if _, err = conn.Write([]byte(head + "\r\n")); err == nil {
-		resp, err = http.ReadResponse(br, req)
-	}
-	if err != nil {
-		conn.Close()
-		return nil, fail(err)
-	}
-	switch {
-	case resp.StatusCode == http.StatusProxyAuthRequired:
-		conn.Close()
-		return nil, fatalError{fail(errors.New("代理的用户名或密码不对"))}
-	case resp.StatusCode/100 != 2:
-		conn.Close()
-		return nil, fail(errors.New("代理回答 " + resp.Status))
-	}
-	return &bufferedConn{Conn: conn, br: br}, nil
+	return nil, failed
 }
-
-// bufferedConn 先交出读代理应答时多读进来的数据（SSH 服务端会抢先发版本号）。
-type bufferedConn struct {
-	net.Conn
-	br *bufio.Reader
-}
-
-func (c *bufferedConn) Read(b []byte) (int, error) { return c.br.Read(b) }
 
 func (s *Server) listProxies(w http.ResponseWriter, r *http.Request) {
 	list, err := s.st.Proxies()

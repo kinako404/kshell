@@ -9,19 +9,110 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
+
+	"kshell/internal/proxydial"
 )
 
 type Client struct {
 	URL   *url.URL // 面板地址
 	Token Token
 	Info  Info
+	Proxy Proxy
 	Logf  func(format string, args ...any)
+
+	mu sync.Mutex
+	st Status
+}
+
+// Status 是客户端现在的样子，给界面看。
+type Status struct {
+	Online bool   `json:"online"`
+	Err    string `json:"err"` // 没连上的原因
+	Ports  []Port `json:"ports"`
+}
+
+// Port 是面板让这里打开的一个端口。
+type Port struct {
+	Addr string `json:"addr"`
+	To   string `json:"to"`
+}
+
+func (c *Client) Status() Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.st
+}
+
+func (c *Client) setStatus(st Status) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.st = st
+}
+
+// NoProxy 是 Proxy.Kind 的一种：直接连，连环境变量里的代理也不用。
+const NoProxy = "none"
+
+// Proxy 是连面板时经过的代理；Kind 空着就看环境变量 HTTPS_PROXY 等。
+type Proxy struct {
+	Kind     string `json:"kind"`
+	Addr     string `json:"addr"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
+// ParseProxy 读 socks5://用户:密码@地址:端口 这样的写法。
+func ParseProxy(s string) (Proxy, error) {
+	if s == "" || s == NoProxy {
+		return Proxy{Kind: s}, nil
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return Proxy{}, errors.New("代理要写成 socks5://地址:端口 或 http://地址:端口")
+	}
+	p := Proxy{Kind: strings.TrimSuffix(u.Scheme, "h"), Addr: u.Host, User: u.User.Username()}
+	p.Password, _ = u.User.Password()
+	return p, p.Check()
+}
+
+func (p Proxy) Check() error {
+	switch p.Kind {
+	case "", NoProxy:
+		return nil
+	case proxydial.SOCKS5, proxydial.HTTP:
+	default:
+		return errors.New("代理类型只能是 socks5 或 http")
+	}
+	host, port, err := net.SplitHostPort(p.Addr)
+	if n, perr := strconv.Atoi(port); err != nil || host == "" || strings.ContainsAny(host, " /@\r\n") || perr != nil || n < 1 || n > 65535 {
+		return errors.New("代理地址要写成 地址:端口，比如 127.0.0.1:1080")
+	}
+	return nil
+}
+
+func (p Proxy) transport() *http.Transport {
+	t := &http.Transport{TLSHandshakeTimeout: handshakeTimeout}
+	switch p.Kind {
+	case "":
+		t.Proxy = http.ProxyFromEnvironment
+	case NoProxy:
+	default:
+		t.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			c, err := proxydial.Dial(ctx, p.Kind, p.Addr, p.User, p.Password, addr)
+			if err != nil {
+				return nil, fmt.Errorf("经代理 %s 连不过去：%w", p.Addr, err)
+			}
+			return c, nil
+		}
+	}
+	return t
 }
 
 // ParseURL 整理用户给的面板地址，没写协议的当 https。
@@ -39,6 +130,7 @@ func ParseURL(s string) (*url.URL, error) {
 
 // Run 一直连着面板，断了自动重连，直到 ctx 结束。
 func (c *Client) Run(ctx context.Context) {
+	defer c.setStatus(Status{})
 	wait := time.Second
 	for {
 		start := time.Now()
@@ -52,6 +144,7 @@ func (c *Client) Run(ctx context.Context) {
 		if bye != "" { // 面板主动断的，急着重连也没用
 			err, wait = errors.New(bye), 30*time.Second
 		}
+		c.setStatus(Status{Err: err.Error()})
 		c.Logf("%v，%v 后重连", err, wait)
 		select {
 		case <-ctx.Done():
@@ -64,11 +157,17 @@ func (c *Client) Run(ctx context.Context) {
 
 func (c *Client) session(ctx context.Context) (bye string, err error) {
 	dctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-	ws, resp, err := websocket.Dial(dctx, c.URL.JoinPath("tunnel").String(), nil)
+	tr := c.Proxy.transport()
+	ws, resp, err := websocket.Dial(dctx, c.URL.JoinPath("tunnel").String(), &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr}})
 	cancel()
+	tr.CloseIdleConnections()
 	if err != nil {
 		if resp != nil {
 			return "", httpError(resp.StatusCode)
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
 		}
 		return "", fmt.Errorf("连不上面板：%w", err)
 	}
@@ -97,9 +196,10 @@ func (c *Client) session(ctx context.Context) (bye string, err error) {
 		return "", fmt.Errorf("和面板握手失败：%w", err)
 	}
 	_ = nc.SetDeadline(time.Time{})
+	c.setStatus(Status{Online: true})
 	c.Logf("已连上 %s", c.URL.Host)
 
-	s := &session{c: c, conn: conn, ls: map[int64]net.Listener{}}
+	s := &session{c: c, conn: conn, ls: map[int64]openPort{}}
 	done := make(chan struct{})
 	go keepalive(conn, ws.CloseNow, done)
 	go func() {
@@ -132,7 +232,22 @@ type session struct {
 	bye  string // 只在处理请求的那个 goroutine 里用
 
 	mu sync.Mutex
-	ls map[int64]net.Listener
+	ls map[int64]openPort
+}
+
+type openPort struct {
+	ln   net.Listener
+	port Port
+}
+
+// showPorts 在 s.mu 锁着时调用。
+func (s *session) showPorts() {
+	st := Status{Online: true}
+	for _, o := range s.ls {
+		st.Ports = append(st.Ports, o.port)
+	}
+	slices.SortFunc(st.Ports, func(a, b Port) int { return strings.Compare(a.Addr, b.Addr) })
+	s.c.setStatus(st)
 }
 
 func (s *session) request(r *ssh.Request) {
@@ -169,7 +284,8 @@ func (s *session) listen(m listenMsg) error {
 		return err
 	}
 	s.mu.Lock()
-	s.ls[m.ID] = ln
+	s.ls[m.ID] = openPort{ln, Port{ln.Addr().String(), m.To}}
+	s.showPorts()
 	s.mu.Unlock()
 	go func() {
 		for {
@@ -195,20 +311,23 @@ func (s *session) listen(m listenMsg) error {
 
 func (s *session) unlisten(id int64) {
 	s.mu.Lock()
-	ln := s.ls[id]
-	delete(s.ls, id)
+	o, ok := s.ls[id]
+	if ok {
+		delete(s.ls, id)
+		s.showPorts()
+	}
 	s.mu.Unlock()
-	if ln != nil {
-		s.c.Logf("关闭 %s", ln.Addr())
-		ln.Close()
+	if ok {
+		s.c.Logf("关闭 %s", o.port.Addr)
+		o.ln.Close()
 	}
 }
 
 func (s *session) closeAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, ln := range s.ls {
-		ln.Close()
+	for _, o := range s.ls {
+		o.ln.Close()
 	}
 }
 

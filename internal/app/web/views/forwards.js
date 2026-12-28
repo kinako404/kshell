@@ -100,11 +100,15 @@ export async function forwardsView(ctx) {
     const link = h('a', { target: '_blank', rel: 'noopener' });
     const cmd = h('pre', { class: 'mono link-cmd' });
     const status = h('div', { role: 'status' });
+    const how = h('p');
     const show = () => {
       const file = `kshell-client-${sys.value}`;
       const url = `${location.origin}${location.pathname.replace(/\/$/, '')}`;
       link.href = `${RELEASES}/download/${file}`;
       link.textContent = `下载 ${file}`;
+      how.textContent = sys.value.startsWith('windows')
+        ? '2. 双击打开，把下面整条命令贴进“令牌”框，点“连接”。也可以直接在终端里运行它：'
+        : '2. 在下载的文件夹里打开终端，运行下面的命令。有桌面的话，不带参数运行会打开窗口，把整条命令贴进“令牌”框：';
       const run = `${lan.checked ? '-lan ' : ''}${url} ${token}`;
       cmd.textContent = sys.value.startsWith('windows') ? `.\\${file} ${run}` : `chmod +x ${file}\n./${file} ${run}`;
     };
@@ -113,9 +117,9 @@ export async function forwardsView(ctx) {
     show();
     mount(d.body,
       field('这台电脑的系统', sys), h('p', null, '1. ', link),
-      h('p', null, '2. 在下载的文件夹里打开终端，运行：'), cmd,
+      how, cmd,
       h('label', { class: 'set-row' }, lan, '允许面板通过它访问它能连到的地址（当出口用时才要勾）'),
-      h('p', { class: 'hint' }, '令牌只显示这一次，一个令牌给一台机器用。不要发给别人。'), status,
+      h('p', { class: 'hint' }, '令牌只显示这一次，一个令牌给一台机器用。不要发给别人。要经过 SOCKS5 或 HTTP 代理时，在窗口里选，或者在命令里加 -proxy socks5://地址:端口。'), status,
       h('div', { class: 'toolbar end' },
         h('button', { type: 'button', onclick: () => copyText(cmd.textContent).then(() => mount(status, h('p', { class: 'hint' }, '已复制')), (err) => mount(status, errorBox(err))) }, '复制命令'),
         h('button', { type: 'button', class: 'primary', onclick: d.close }, '完成')));
