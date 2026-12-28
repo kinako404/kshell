@@ -11,15 +11,48 @@ import (
 
 const iconExt = ".ico"
 
+const (
+	nimAdd    = 0
+	nimDelete = 2
+	nifState  = 8
+	nisHidden = 1
+)
+
 var user32 = windows.NewLazySystemDLL("user32.dll")
 
-func findWindow(class string) uintptr {
-	name, err := windows.UTF16PtrFromString(class)
+// trayTakesIcons 加一个看不见的图标再拿掉，试试系统现在收不收。
+func trayTakesIcons() bool {
+	class, err := windows.UTF16PtrFromString("STATIC")
 	if err != nil {
-		return 0
+		return false
 	}
-	h, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(name)), 0)
-	return h
+	h, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	if h == 0 {
+		return false
+	}
+	defer func() { _, _, _ = user32.NewProc("DestroyWindow").Call(h) }()
+	// NOTIFYICONDATAW
+	icon := struct {
+		Size                       uint32
+		Wnd                        uintptr
+		ID, Flags, CallbackMessage uint32
+		Icon                       uintptr
+		Tip                        [128]uint16
+		State, StateMask           uint32
+		Info                       [256]uint16
+		Version                    uint32
+		InfoTitle                  [64]uint16
+		InfoFlags                  uint32
+		GUID                       windows.GUID
+		BalloonIcon                uintptr
+	}{Wnd: h, ID: 1, Flags: nifState, State: nisHidden, StateMask: nisHidden}
+	icon.Size = uint32(unsafe.Sizeof(icon))
+	notify := windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+	if ok, _, _ := notify.Call(nimAdd, uintptr(unsafe.Pointer(&icon))); ok == 0 {
+		return false
+	}
+	_, _, _ = notify.Call(nimDelete, uintptr(unsafe.Pointer(&icon)))
+	return true
 }
 
 // startTray 显示托盘图标，返回的函数把它拿掉。
@@ -29,15 +62,12 @@ func (u *ui) startTray() (stop func()) {
 	go func() {
 		defer close(done)
 		runtime.LockOSThread() // 窗口和它的消息循环要在同一个线程
-		// 刚登录时任务栏可能还没出来，那时加图标会失败，库不会再试
-		for range 120 {
-			if findWindow("Shell_TrayWnd") != 0 {
-				break
-			}
+		// 刚登录时系统还不收图标，那时加会失败，库不会再试
+		for !trayTakesIcons() {
 			select {
 			case <-quit:
 				return
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(time.Second):
 			}
 		}
 		systray.Run(u.trayReady, nil)
