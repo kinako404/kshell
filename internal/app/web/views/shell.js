@@ -19,9 +19,9 @@ import { openBatch } from './batch.js';
 import { countryName } from './autoroute.js';
 
 // The one window, laid out like FinalShell: the system monitor down the
-// left, tabs across the top, the terminal, and under it a dock with 文件 and
-// 命令, plus Agent on servers that have one bound. Everything else (connection manager, editors, forwards, keys,
-// settings) opens as a child window over it, with a taskbar for them along
+// left, tabs across the top, the terminal, and under it (or to its right) a
+// dock with 文件 and 命令, plus Agent on servers that have one bound.
+// Everything else (connection manager, editors, forwards, keys, settings) opens as a child window over it, with a taskbar for them along
 // the bottom (lib/window.js). Every tab has its own monitor, terminal and dock.
 //
 // The shells belong to the kshell server, not to this page: reloading the
@@ -43,6 +43,7 @@ const layout = (() => {
   return {
     side: num(p.side, 250, 180, 520), sideOn: p.sideOn !== false,
     dock: num(p.dock, 0.34, 0.1, 0.85), dockOn: p.dockOn !== false,
+    dockRight: p.dockRight === true, dockWidth: num(p.dockWidth, 0.4, 0.1, 0.85),
     dockTab: DOCK_TABS.some(([key]) => key === p.dockTab) ? p.dockTab : 'files',
   };
 })();
@@ -58,11 +59,19 @@ let panes = null;
 // dockTabOf is the dock page tab t shows: the chosen one, if it has it.
 const dockTabOf = (t) => (layout.dockTab === 'agent' && !t.agent ? 'files' : layout.dockTab);
 
+// dockAtRight: a folded dock is just its bar, which stays at the bottom, and
+// a narrow window has no room for two columns.
+const narrow = window.matchMedia('(max-width: 759px)');
+const dockAtRight = () => layout.dockRight && layout.dockOn && !narrow.matches;
+narrow.addEventListener('change', () => applyLayout());
+
 function applyLayout() {
   if (!root) return;
+  const right = dockAtRight();
   root.style.setProperty('--side', `${layout.side}px`);
   root.classList.toggle('noside', !layout.sideOn);
-  root.style.setProperty('--dock', `${layout.dock * 100}%`);
+  root.style.setProperty('--dock', `${(right ? layout.dockWidth : layout.dock) * 100}%`);
+  root.classList.toggle('dockright', right);
   root.classList.toggle('nodock', !layout.dockOn);
   for (const t of tabs) {
     for (const [key, btn, pane] of t.dockTabs) {
@@ -74,8 +83,13 @@ function applyLayout() {
     }
     if (t === active) showAgent(t);
     t.sideBtn.setAttribute('aria-pressed', String(layout.sideOn));
-    t.foldBtn.textContent = layout.dockOn ? '▾' : '▴';
-    t.foldBtn.title = layout.dockOn ? '收起下面的面板' : '展开下面的面板';
+    t.splitter.setAttribute('aria-orientation', right ? 'vertical' : 'horizontal');
+    t.splitter.setAttribute('aria-label', right ? '调整终端和右侧面板的宽度' : '调整终端和下方面板的高度');
+    t.moveBtn.hidden = narrow.matches;
+    t.moveBtn.textContent = layout.dockRight ? '靠下' : '靠右';
+    t.moveBtn.title = layout.dockRight ? '把面板放到终端下面' : '把面板放到终端右边';
+    t.foldBtn.textContent = right ? '▸' : layout.dockOn ? '▾' : '▴';
+    t.foldBtn.title = layout.dockOn ? '收起面板' : '展开面板';
     t.foldBtn.setAttribute('aria-label', t.foldBtn.title);
   }
 }
@@ -634,7 +648,7 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
     h('button', { type: 'button', role: 'tab', id: `dock-${t.id}-${key}`, class: 'dock-tab', onclick: () => setLayout({ dockTab: key, dockOn: true }) }, text),
     h('div', { class: 'dock-pane', role: 'tabpanel', 'aria-labelledby': `dock-${t.id}-${key}` }, content[key])]);
   const dockList = h('div', {
-    class: 'dock-tabs', role: 'tablist', 'aria-label': '下方面板',
+    class: 'dock-tabs', role: 'tablist', 'aria-label': '面板',
     onkeydown: (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       const keys = DOCK_TABS.map(([key]) => key).filter((key) => key !== 'agent' || t.agent);
@@ -645,17 +659,22 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
   }, t.dockTabs.map(([, btn]) => btn));
   t.sideBtn = h('button', { type: 'button', class: 'dock-btn', title: '显示 / 隐藏左边的系统监控', onclick: () => setLayout({ sideOn: !layout.sideOn }) }, '监控');
   t.foldBtn = h('button', { type: 'button', class: 'dock-btn', onclick: () => setLayout({ dockOn: !layout.dockOn }) });
+  t.moveBtn = h('button', { type: 'button', class: 'dock-btn', onclick: () => setLayout({ dockRight: !layout.dockRight, dockOn: true }) });
+  t.splitter = splitter('hsplit', '', false, (e) => {
+    const box = t.el.getBoundingClientRect();
+    if (dockAtRight()) layout.dockWidth = clamp((box.right - e.clientX) / box.width, 0.1, 0.85);
+    else layout.dock = clamp((box.bottom - e.clientY) / box.height, 0.1, 0.85);
+  }, (n) => {
+    const key = dockAtRight() ? 'dockWidth' : 'dock';
+    layout[key] = clamp(layout[key] - n * 0.03, 0.1, 0.85);
+  });
   const shellBox = h('div', { class: 'term-xterm' });
   const dock = h('div', { class: 'dock' },
     h('div', { class: 'dock-bar' }, dockList, t.status, t.sideBtn,
-      h('button', { type: 'button', class: 'dock-btn', title: '清掉终端里的内容和残留的显示状态', onclick: () => clearTerm(t) }, '清屏'), t.foldBtn),
+      h('button', { type: 'button', class: 'dock-btn', title: '清掉终端里的内容和残留的显示状态', onclick: () => clearTerm(t) }, '清屏'), t.moveBtn, t.foldBtn),
     t.dockTabs.map(([, , pane]) => pane));
   t.el = h('div', { class: 'term-pane' }, h('div', { class: 'term-shell' }, shellBox),
-    splitter('hsplit', '调整终端和下方面板的高度', false, (e) => {
-      const box = t.el.getBoundingClientRect();
-      layout.dock = clamp((box.bottom - e.clientY) / box.height, 0.1, 0.85);
-    }, (n) => { layout.dock = clamp(layout.dock - n * 0.03, 0.1, 0.85); }),
-    dock);
+    t.splitter, dock);
   for (const ev of ['keydown', 'pointerdown', 'paste']) t.el.addEventListener(ev, () => markUsed(t), true);
   tabs.push(t);
   sideBox.appendChild(t.side);

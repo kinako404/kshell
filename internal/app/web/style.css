@@ -345,6 +345,7 @@ button.fb-name.dir { font-weight: 600; }
 .fb-fav-go > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-fav-del { flex: none; padding: 4px 10px; border: none; background: none; color: var(--muted); }
 .fb-fav-del:hover { color: var(--danger); }
+.fb:not(.wide) .fb-status:not(:has(.error, progress)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-status progress { width: 40%; vertical-align: middle; }
 .fb-jobs { flex: none; }
 .fb-job { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 8px; font-size: 12px; border-top: 1px solid var(--border); }
@@ -447,6 +448,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .dock { flex: 0 0 var(--dock, 34%); min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
 .app.nodock .dock { flex: none; }
 .app.nodock .hsplit { display: none; }
+.app.dockright .term-pane { flex-direction: row; }
+.app.dockright .term-shell { min-width: 0; }
+.app.dockright .hsplit { width: 5px; height: auto; cursor: col-resize; }
+.app.dockright .dock { flex-shrink: 1; min-width: min(380px, 60%); }
+.app.dockright .dock-bar { flex-wrap: wrap; gap: 0 4px; }
+.app.dockright .dock-tabs { margin-inline-end: auto; }
+.app.dockright .dock-tab { padding-inline: 11px; }
+.app.dockright .dock-btn { padding-inline: 7px; }
+.app.dockright .term-status { order: 1; flex: 1 0 100%; padding-block: 3px; border-top: 1px solid var(--border); }
 .dock-bar { flex: none; display: flex; align-items: center; gap: 6px; padding-inline-end: 6px; border-bottom: 1px solid var(--border); background: var(--code-bg); }
 .dock-tabs { flex: none; display: flex; }
 .dock-tab { position: relative; border: none; border-inline-end: 1px solid var(--border); border-radius: 0; background: none; padding: 5px 20px; color: var(--muted); font-weight: 600; }

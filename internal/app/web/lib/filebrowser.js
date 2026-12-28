@@ -624,7 +624,8 @@ export function createFileBrowser(hostId, opts = {}) {
 
   function showSummary() {
     const files = entries.filter((e) => !e.dir).length;
-    setStatus(`${entries.length - files} 个文件夹，${files} 个文件 · 双击打开（图片 / 视频查看，其它当文本编辑），Ctrl / Shift 多选，拖到文件夹里移动，右键看更多操作`);
+    const text = `${entries.length - files} 个文件夹，${files} 个文件 · 双击打开（图片 / 视频查看，其它当文本编辑），Ctrl / Shift 多选，拖到文件夹里移动，右键看更多操作`;
+    setStatus(h('span', { title: text }, text));
   }
 
   function render() {
