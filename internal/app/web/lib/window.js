@@ -17,7 +17,7 @@ const MIN_H = 180;
 const tasks = h('div', { class: 'tasks' });
 const peek = h('button', { type: 'button', class: 'task-peek', title: '显示桌面：全部最小化，再点恢复', 'aria-label': '显示桌面', onclick: () => toggleAll() });
 export const taskBar = h('div', { class: 'taskbar', role: 'toolbar', 'aria-label': '任务栏' }, tasks, peek);
-desk.bottom = () => (taskBar.isConnected ? taskBar.getBoundingClientRect().top : window.innerHeight);
+desk.bottom = () => (taskBar.offsetHeight ? taskBar.getBoundingClientRect().top : window.innerHeight);
 
 const windows = []; // bottom to top
 let active = null;

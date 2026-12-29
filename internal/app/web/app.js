@@ -1,3 +1,4 @@
+import './lib/touch.js';
 import { h, mount } from './lib/dom.js';
 import { route, start, render, go } from './lib/router.js';
 import { currentSession, loadSession, onSession, loginHash, post } from './lib/api.js';

@@ -394,7 +394,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .key-field .field { margin-bottom: 2px; }
 .toolbar.end-top { justify-content: flex-end; }
 
-.app { display: grid; grid-template: minmax(0, 1fr) auto / var(--side, 250px) 5px minmax(0, 1fr); height: 100dvh; overflow: clip; }
+.app { display: grid; grid-template: minmax(0, 1fr) auto / var(--side, 250px) 5px minmax(0, 1fr); position: relative; height: var(--vvh, 100dvh); overflow: clip; }
 .app.noside { grid-template-columns: minmax(0, 1fr); }
 .app.noside > .side, .app.noside > .vsplit { display: none; }
 .vsplit, .hsplit { background: var(--border); touch-action: none; }
@@ -440,10 +440,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .term-empty { margin: auto; text-align: center; }
 .app:not(.empty) .term-empty { display: none; }
 .term-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.term-shell { flex: 1; min-height: 0; display: flex; background: #11141a; }
+.term-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #11141a; }
 /* content-box: xterm's fit addon sizes the terminal from this box's computed
    height / width, which under border-box would include the padding */
-.term-xterm { flex: 1; min-width: 0; min-height: 0; padding: 4px 0 0 6px; box-sizing: content-box; overflow: hidden; }
+.term-xterm { flex: 1; min-width: 0; min-height: 0; padding: 4px 0 0 6px; box-sizing: content-box; overflow: hidden; touch-action: none; }
+.term-keys, .tab-full { display: none; }
 
 .dock { flex: 0 0 var(--dock, 34%); min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
 .app.nodock .dock { flex: none; }
@@ -560,6 +561,16 @@ button.ed-cell:hover { color: var(--text); background: color-mix(in srgb, var(--
 @media (max-width: 759px) {
   .app { grid-template-columns: minmax(0, 1fr); }
   .side, .vsplit { display: none; }
+  .app.drawer > .side { display: block; position: absolute; z-index: 900; inset: 0 auto 0 0; width: min(320px, 86vw); border-inline-end: 1px solid var(--win-border); box-shadow: 0 0 40px rgba(0, 0, 0, .5); }
+  .dock-tab { padding-inline: 12px; }
+  .host-form { grid-template-columns: minmax(0, 1fr); }
+  .host-form > * { grid-column: 1; }
+  .bm { flex-direction: column; }
+  .bm-side { flex-basis: 38%; min-height: 0; border-inline-end: none; border-block-end: 1px solid var(--border); }
+  .bm-main { min-height: 0; }
+  .bm-text { min-height: 70px; }
+  .fb-list :is(th, td):nth-child(3) { display: none; }
+  .fb-list .fb-name { display: inline-block; max-width: calc(100vw - 110px); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
   .mg-row { grid-template-columns: minmax(120px, 1.4fr) minmax(90px, 1fr) 34px; }
   .mg-row > span:nth-child(n + 3) { display: none; }
 }
@@ -712,3 +723,79 @@ dialog.dialog .mcp-pick select { width: auto; }
 
 .fw-title { margin: 14px 0 6px; font-size: 14px; }
 .link-cmd { margin: 6px 0; padding: 8px 10px; background: var(--code-bg); border-radius: 5px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+
+.fb-pick { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; font-size: 13px; border-top: 1px solid var(--border); background: var(--code-bg); }
+.fb-pick > span { flex: 1; }
+.term-copy { max-height: 55vh; margin: 0; padding: 8px 10px; overflow: auto; background: var(--code-bg); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+
+/* ---- touch layout (lib/touch.js) */
+:root.touch { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+.touch body { overscroll-behavior: none; touch-action: manipulation; }
+.touch :is(button, .button):not(.link, .tag, .tag-add, .cap, .win-icon) { min-height: 36px; }
+/* Safari zooms in on a field whose text is smaller than this */
+:root.touch :is(input:not([type=checkbox], [type=radio]), select, textarea) { font-size: 16px; }
+.touch input[type=checkbox]:not(.switch, .mon-switch) { width: 20px; height: 20px; }
+.touch :is(button.small, .dock-btn, .win-tools button) { padding: 4px 12px; font-size: 13px; }
+.touch :is(.fb-row, .fb-tree-row, .mg-row, .cv-row, .term-tab, .qc-cmd, .qc-group, .task) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
+.touch .tab-full { display: grid; place-items: center; }
+.touch .term-tab-title { padding-block: 11px; }
+.touch .term-tab-close { padding: 0 12px; font-size: 20px; }
+.touch .taskbar { height: 46px; }
+.touch .task { flex-basis: 46px; font-size: 18px; }
+.touch .task.open { flex-basis: 180px; }
+.touch .task-peek { width: 22px; }
+.touch .ctx-item { padding: 11px 14px; font-size: 15px; }
+.touch .win-head { height: 42px; }
+.touch .win-head h2.win-title { font-size: 14px; line-height: 42px; }
+.touch .cap { width: 50px; }
+.touch :is(.win-edge.se, .win-edge.sw) { width: 26px; height: 26px; }
+
+.touch :is(.hsplit, .vsplit, .fb-vsplit) { position: relative; z-index: 2; }
+.touch .hsplit { height: 9px; }
+.touch .app.dockright .hsplit { width: 9px; height: auto; }
+.touch .app:not(.noside) { grid-template-columns: var(--side, 250px) 9px minmax(0, 1fr); }
+.touch .fb.wide .fb-vsplit { width: 9px; }
+.touch :is(.hsplit, .vsplit, .fb-vsplit)::after { content: ''; position: absolute; inset: -6px; }
+.touch :is(.hsplit, .vsplit, .fb-vsplit)::before { content: ''; position: absolute; inset: 0; width: 34px; height: 3px; margin: auto; border-radius: 2px; background: var(--muted); }
+.touch :is(.vsplit, .fb-vsplit, .app.dockright .hsplit)::before { width: 3px; height: 34px; }
+
+.touch .fb-list td { padding-block: 10px; }
+.touch .fb-list table { font-size: 14px; }
+.touch .fb-tree { font-size: 14px; }
+.touch .fb-tree-twist { width: 34px; min-height: 38px; font-size: 14px; }
+.touch .fb-tree-name { line-height: 38px; }
+.touch .fb-tree-bar { padding-block: 6px; }
+.touch .fb-fav-go { padding-block: 9px; }
+.touch .fb-fav-del { padding-inline: 16px; font-size: 18px; }
+.touch .mg-row { min-height: 46px; }
+.touch .mg-twist { width: 30px; }
+.touch .mg-more { font-size: 18px; }
+.touch .tag { line-height: 24px; }
+.touch .tag-add { opacity: 1; line-height: 32px; }
+.touch .cv-row { padding-block: 10px; }
+.touch .qc-run { padding-inline: 10px 6px; }
+.touch .qc-edit { padding-inline: 8px 12px; }
+.touch .seg label { padding-block: 8px; }
+.touch .bm-row { padding-block: 7px; }
+.touch .mon-foot { padding-block: 10px; }
+.touch .side th { vertical-align: middle; }
+.touch .ed-bar button, .touch .ed-bar button.ed-tool { height: 36px; min-width: 36px; }
+
+.touch .term-keys { flex: none; display: flex; background: #1c2027; border-top: 1px solid #2e343e; -webkit-user-select: none; user-select: none; }
+.term-keys-row { flex: 1; min-width: 0; display: flex; gap: 5px; padding: 4px 5px; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.term-keys button { flex: none; min-width: 42px; padding: 0 10px; color: #e3e6eb; background: #2a313c; border-color: #3b4452; font-size: 14px; touch-action: manipulation; }
+.term-keys-row button { touch-action: pan-x; }
+.term-keys button:active, .term-keys button[aria-pressed="true"] { color: #0e1116; background: #6c9cf0; }
+.term-keys .term-kbd { margin: 4px 5px; font-size: 18px; }
+
+/* with the keyboard up, the part being typed in gets all the room */
+.touch.kbd .app:has(.panes :focus) .taskbar { display: none; }
+.touch.kbd .app:not(.dockright) .term-pane:has(> .term-shell :focus) > :is(.hsplit, .dock) { display: none; }
+.touch.kbd .app:not(.dockright) .term-pane:has(> .dock :focus) > :is(.term-shell, .hsplit) { display: none; }
+.touch.kbd .app:not(.dockright) .term-pane:has(> .dock :focus) > .dock { flex: 1; }
+
+@media (max-width: 759px) {
+  .touch .app, .touch .app:not(.noside) { grid-template-columns: minmax(0, 1fr); }
+  .touch .dock-btn { padding-inline: 9px; }
+}

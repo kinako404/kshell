@@ -1,6 +1,6 @@
 import { h, mount, errorBox, loading, kv } from '../lib/dom.js';
 import { get, del, logout } from '../lib/api.js';
-import { ask, copyText } from '../lib/dialog.js';
+import { ask, copyText, openDialog } from '../lib/dialog.js';
 import { prefs, loadPrefs, setPrefs } from '../lib/prefs.js';
 import { openWindow, setIdle, setPins, taskBar } from '../lib/window.js';
 import { showMenu } from '../lib/menu.js';
@@ -17,6 +17,8 @@ import { proxiesView, PROXIES_WINDOW } from './proxies.js';
 import { settingsView } from './settings.js';
 import { openBatch } from './batch.js';
 import { countryName } from './autoroute.js';
+import { byTouch, touchMode, canFull, isFull, toggleFull, onFull } from '../lib/touch.js';
+import { touchTerm, termFont } from '../lib/termtouch.js';
 
 // The one window, laid out like FinalShell: the system monitor down the
 // left, tabs across the top, the terminal, and under it (or to its right) a
@@ -40,13 +42,17 @@ const layout = (() => {
     p = {};
   }
   const num = (v, def, lo, hi) => (Number(v) >= lo && Number(v) <= hi ? Number(v) : def);
+  const phone = touchMode() && window.innerWidth < 760;
   return {
     side: num(p.side, 250, 180, 520), sideOn: p.sideOn !== false,
-    dock: num(p.dock, 0.34, 0.1, 0.85), dockOn: p.dockOn !== false,
+    dock: num(p.dock, phone ? 0.5 : 0.34, 0.1, 0.85), dockOn: p.dockOn !== false,
     dockRight: p.dockRight === true, dockWidth: num(p.dockWidth, 0.4, 0.1, 0.85),
     dockTab: DOCK_TABS.some(([key]) => key === p.dockTab) ? p.dockTab : 'files',
   };
 })();
+
+// drawer: in a narrow window the monitor slides in over the terminal.
+let drawer = false;
 
 const tabs = [];
 let active = null;
@@ -70,6 +76,7 @@ function applyLayout() {
   const right = dockAtRight();
   root.style.setProperty('--side', `${layout.side}px`);
   root.classList.toggle('noside', !layout.sideOn);
+  root.classList.toggle('drawer', drawer && narrow.matches);
   root.style.setProperty('--dock', `${(right ? layout.dockWidth : layout.dock) * 100}%`);
   root.classList.toggle('dockright', right);
   root.classList.toggle('nodock', !layout.dockOn);
@@ -82,7 +89,7 @@ function applyLayout() {
       pane.hidden = !on;
     }
     if (t === active) showAgent(t);
-    t.sideBtn.setAttribute('aria-pressed', String(layout.sideOn));
+    t.sideBtn.setAttribute('aria-pressed', String(narrow.matches ? drawer : layout.sideOn));
     t.splitter.setAttribute('aria-orientation', right ? 'vertical' : 'horizontal');
     t.splitter.setAttribute('aria-label', right ? '调整终端和右侧面板的宽度' : '调整终端和下方面板的高度');
     t.moveBtn.hidden = narrow.matches;
@@ -131,6 +138,16 @@ window.addEventListener('hostsaved', (e) => {
   for (const t of tabs) if (t.hostId === e.detail.id) bindAgent(t, e.detail.agent);
 });
 
+function toggleSide() {
+  if (!narrow.matches) {
+    setLayout({ sideOn: !layout.sideOn });
+    return;
+  }
+  drawer = !drawer;
+  applyLayout();
+  if (drawer && active) active.mon.refresh();
+}
+
 function setLayout(change) {
   Object.assign(layout, change);
   localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
@@ -176,7 +193,7 @@ function runQuick(t, c) {
   if (!t.term || !t.ws || t.ws.readyState !== WebSocket.OPEN) return false;
   t.term.paste(c.cmd);
   if (c.enter) t.ws.send(new TextEncoder().encode('\r'));
-  t.term.focus();
+  focusTerm(t);
   return true;
 }
 
@@ -211,7 +228,12 @@ function wsURL(hostId, cols, rows, session) {
 }
 
 const manager = () => openManager({ onConnect: (x) => openTab(x) });
-setIdle(() => { if (active && active.term) active.term.focus(); });
+// focusTerm gives tab t's terminal the keyboard, except on a touch screen,
+// where the on-screen one would pop up; there a tap on the terminal does it.
+function focusTerm(t) {
+  if (t && t.term && !touchMode()) t.term.focus();
+}
+setIdle(() => focusTerm(active));
 
 const forwards = () => openWindow('端口转发', forwardsView, { id: 'forwards', icon: '🔀', width: 960, height: 460 });
 const keys = () => openWindow('密钥', keysView, KEYS_WINDOW);
@@ -227,8 +249,21 @@ setPins([
   { key: 'keys', icon: '🔑', title: '密钥', open: keys },
 ]);
 
+// iPhones only give the whole screen to a page opened from the home screen.
+function fullScreen() {
+  if (canFull() === 'yes') {
+    toggleFull().catch(() => {});
+    return;
+  }
+  const d = openDialog({ title: '全屏使用', icon: '📱' });
+  mount(d.body, h('p', null, '这个浏览器不让网页直接全屏。点浏览器的分享按钮，选“添加到主屏幕”，再从主屏幕的图标打开，就没有地址栏了。'),
+    h('p', { class: 'hint' }, '从主屏幕第一次打开要重新登录。'),
+    h('div', { class: 'toolbar end' }, h('button', { type: 'button', class: 'primary', onclick: d.close }, '知道了')));
+}
+
 function appMenu(ev) {
   showMenu(ev, [
+    canFull() ? [isFull() ? '退出全屏' : '全屏', fullScreen] : null,
     ['群发消息', batch],
     ['端口转发', forwards],
     ['密钥', keys],
@@ -284,7 +319,7 @@ function dragTab(t, down) {
     if (!dragged) return;
     dragged = null;
     renderTabs();
-    if (active && active.term) active.term.focus();
+    focusTerm(active);
   };
   on('pointerup', end);
   on('pointercancel', end);
@@ -314,6 +349,12 @@ function saveActive() {
   if (!restoring && active && active.sessionId) sessionStorage.setItem(ACTIVE_KEY, active.sessionId);
 }
 
+function shiftTab(t, by) {
+  const at = tabs.indexOf(t);
+  tabs.splice(at + by, 0, ...tabs.splice(at, 1));
+  renderTabs();
+}
+
 function renderTabs() {
   if (tabs.length && !restoring) localStorage.setItem(ORDER_KEY, JSON.stringify(tabs.map((t) => t.sessionId).filter(Boolean)));
   mount(tabBar, tabs.map((t, i) => h('div', {
@@ -325,6 +366,8 @@ function renderTabs() {
     oncontextmenu: (e) => showMenu(e, [
       ['复制标签', () => copyTab(t).catch((err) => setState(t, t.state, `复制标签失败：${err.message}`))],
       ['复制 MCP 口令…', () => mcpCodeDialog({ host_id: t.hostId }, t.title).catch((err) => setState(t, t.state, `生成口令失败：${err.message}`))],
+      byTouch() && i > 0 ? ['往左移', () => shiftTab(t, -1)] : null,
+      byTouch() && i < tabs.length - 1 ? ['往右移', () => shiftTab(t, 1)] : null,
       ['-'],
       ['关闭', () => closeTab(t)],
     ]),
@@ -365,12 +408,12 @@ function activate(t) {
   requestAnimationFrame(() => {
     fitTab(t);
     showAgent(t);
-    if (t.term) t.term.focus();
+    focusTerm(t);
   });
 }
 
 function fitTab(t) {
-  if (!t.fit || !t.el.isConnected || t.el.hidden) return;
+  if (!t.fit || !t.el.isConnected || t.el.hidden || !t.box.clientHeight) return;
   try {
     t.fit.fit();
   } catch {
@@ -576,7 +619,7 @@ function clearTerm(t) {
   if (!t.term) return;
   t.term.reset();
   if (t.ws && t.ws.readyState === WebSocket.OPEN) t.ws.send(new TextEncoder().encode('\x0c'));
-  t.term.focus();
+  focusTerm(t);
 }
 
 function sendResize(t) {
@@ -589,7 +632,7 @@ function sendResize(t) {
 function typeCommand(t, text) {
   if (t.ws && t.ws.readyState === WebSocket.OPEN) {
     t.ws.send(new TextEncoder().encode(text));
-    t.term.focus();
+    focusTerm(t);
   }
 }
 
@@ -657,7 +700,7 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
       t.dockTabs.find(([key]) => key === next)[1].focus();
     },
   }, t.dockTabs.map(([, btn]) => btn));
-  t.sideBtn = h('button', { type: 'button', class: 'dock-btn', title: '显示 / 隐藏左边的系统监控', onclick: () => setLayout({ sideOn: !layout.sideOn }) }, '监控');
+  t.sideBtn = h('button', { type: 'button', class: 'dock-btn', title: '显示 / 隐藏左边的系统监控', onclick: toggleSide }, '监控');
   t.foldBtn = h('button', { type: 'button', class: 'dock-btn', onclick: () => setLayout({ dockOn: !layout.dockOn }) });
   t.moveBtn = h('button', { type: 'button', class: 'dock-btn', onclick: () => setLayout({ dockRight: !layout.dockRight, dockOn: true }) });
   t.splitter = splitter('hsplit', '', false, (e) => {
@@ -669,6 +712,7 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
     layout[key] = clamp(layout[key] - n * 0.03, 0.1, 0.85);
   });
   const shellBox = h('div', { class: 'term-xterm' });
+  t.box = shellBox;
   const dock = h('div', { class: 'dock' },
     h('div', { class: 'dock-bar' }, dockList, t.status, t.sideBtn,
       h('button', { type: 'button', class: 'dock-btn', title: '清掉终端里的内容和残留的显示状态', onclick: () => clearTerm(t) }, '清屏'), t.moveBtn, t.foldBtn),
@@ -690,7 +734,7 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
   const [{ Terminal }, { FitAddon }] = await loadXterm();
   if (t.closing) return;
   t.term = new Terminal({
-    cursorBlink: true, fontSize: 14, scrollback: 10000, theme: THEME, allowProposedApi: false,
+    cursorBlink: true, fontSize: termFont(14), scrollback: 10000, theme: THEME, allowProposedApi: false,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", monospace',
   });
   t.fit = new FitAddon();
@@ -699,20 +743,22 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
   // behind another tab it cannot be measured, but will be as large as that one
   if (t !== active && active && active.term) t.term.resize(active.term.cols, active.term.rows);
   fitTab(t);
-  t.term.onData((d) => {
+  const send = (d) => {
     if (t.ws && t.ws.readyState === WebSocket.OPEN) t.ws.send(new TextEncoder().encode(d));
     else if (t.ws) return;
     else if (d === '\r') {
       if (t.retry) retryNow(t);
       else connect(t);
     } else if (d === '\x03' && t.retry) giveUp(t, '已停止自动重连');
-  });
+  };
+  const touch = touchTerm(t.term, shellBox, { send, refit: () => fitTab(t) });
+  t.term.onData((d) => send(touch.filter(d)));
   t.term.onResize(() => sendResize(t));
   t.ro = new ResizeObserver(() => fitTab(t));
   t.ro.observe(shellBox);
   connect(t);
   t.files.load(t.dir);
-  if (t === active) t.term.focus();
+  if (t === active) focusTerm(t);
 }
 
 // openAgent shows a conversation on server id's Agent page, connecting to the
@@ -809,6 +855,15 @@ export function shellView(ctx) {
   }
   sideBox = h('aside', { class: 'side', 'aria-label': '系统监控' }, h('p', { class: 'muted side-empty' }, '连接服务器后，这里显示它的运行状态。'));
   tabBar = h('div', { class: 'term-tabs' });
+  const fullBtn = h('button', { type: 'button', class: 'tab-menu tab-full', onclick: fullScreen });
+  const showFull = () => {
+    const text = isFull() ? '退出全屏' : '全屏';
+    fullBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="${isFull() ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'}" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
+    fullBtn.title = text;
+    fullBtn.setAttribute('aria-label', text);
+  };
+  onFull(showFull);
+  showFull();
   panes = h('div', { class: 'panes' }, h('div', { class: 'term-empty' },
     h('button', { type: 'button', class: 'primary', onclick: manager }, '打开连接管理器')));
   root = h('div', { class: 'app' }, sideBox,
@@ -816,10 +871,15 @@ export function shellView(ctx) {
     h('div', { class: 'work' },
       h('div', { class: 'tabbar' },
         h('button', { type: 'button', class: 'tab-open', title: '连接管理器', 'aria-label': '连接管理器', onclick: manager }, '📂'),
-        tabBar,
+        tabBar, fullBtn,
         h('button', { type: 'button', class: 'tab-menu', title: '群发消息、端口转发、密钥、代理、设置', 'aria-label': '菜单', 'aria-haspopup': 'menu', onclick: appMenu }, '☰')),
       panes),
     taskBar);
+  root.querySelector('.work').addEventListener('pointerdown', (e) => {
+    if (!drawer || active?.sideBtn.contains(e.target)) return;
+    drawer = false;
+    applyLayout();
+  }, true);
   applyLayout();
   renderTabs();
   ctx.show(root);

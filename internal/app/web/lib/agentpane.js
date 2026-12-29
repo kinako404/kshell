@@ -2,6 +2,8 @@ import { h } from './dom.js';
 import { del } from './api.js';
 import { ask } from './dialog.js';
 import { createConvoList, NEW } from './convolist.js';
+import { touchTerm, termFont } from './termtouch.js';
+import { touchMode } from './touch.js';
 
 // The Agent page of a server's dock: first the conversations in that folder,
 // then the omp of the one picked. omp runs on the kshell machine and is held
@@ -125,22 +127,23 @@ export function createAgentPane(id, { loadXterm, theme, onOpen }) {
     if (hiddenOpen) return;
     fitNow();
     connect();
-    term.focus();
+    if (!touchMode()) term.focus();
   }
 
   function build(Terminal, FitAddon) {
     term = new Terminal({
-      cursorBlink: true, fontSize: 13, scrollback: 10000, theme, allowProposedApi: false,
+      cursorBlink: true, fontSize: termFont(13), scrollback: 10000, theme, allowProposedApi: false,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", monospace',
     });
     fit = new FitAddon();
     term.loadAddon(fit);
     term.open(box);
-    term.onData((d) => {
-      if (muted) return;
+    const send = (d) => {
       if (live()) ws.send(new TextEncoder().encode(d));
       else if (!ws && d === '\r') connect();
-    });
+    };
+    const touch = touchTerm(term, box, { send, refit: fitNow });
+    term.onData((d) => { if (!muted) send(touch.filter(d)); });
     term.onResize(sendSize);
     ro.observe(box);
   }

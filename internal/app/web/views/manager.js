@@ -1,3 +1,4 @@
+import { byTouch, touchMode } from '../lib/touch.js';
 import { h, mount, errorBox, loading, field } from '../lib/dom.js';
 import { get, post, put, del, isAbort } from '../lib/api.js';
 import { openDialog, confirmDialog, promptDialog, copyText } from '../lib/dialog.js';
@@ -191,6 +192,7 @@ async function managerView(win, onConnect) {
       ['编辑', () => editHost(x)],
       ['标签…', () => editTags(x)],
       ['复制一份', () => editHost(x, true)],
+      folders.length ? ['移动到…', () => moveDialog(key, x.name)] : null,
       ['复制地址', () => copyText(x.host).catch(fail)],
       ['复制 MCP 口令…', () => mcpCodeDialog({ host_id: x.id }, x.name).catch(fail)],
       x.fingerprint ? ['忘记指纹…', () => forgetKey(x)] : null,
@@ -202,6 +204,7 @@ async function managerView(win, onConnect) {
       ['复制 MCP 口令…', () => mcpCodeDialog(f ? { folder_id: f.id } : {}, f ? f.name : '全部服务器').catch(fail)],
       f ? ['-'] : null,
       f ? ['重命名', () => renameFolder(f)] : null,
+      f && folders.length > 1 ? ['移动到…', () => moveDialog(key, f.name)] : null,
       f ? ['删除', () => removeFolder(f), 'danger'] : null,
     ]);
   }
@@ -217,6 +220,32 @@ async function managerView(win, onConnect) {
     } catch (err) {
       fail(err);
     }
+  }
+
+  // moveDialog is dragging without a mouse.
+  function moveDialog(key, name) {
+    const self = folderOf(key);
+    const options = [h('option', { value: '0' }, '最外层')];
+    const walk = (parentId, depth) => {
+      for (const f of folders.filter((y) => knownFolder(y.parent_id) === parentId).sort(byName)) {
+        if (f === self) continue;
+        options.push(h('option', { value: String(f.id) }, '\u3000'.repeat(depth) + f.name));
+        walk(f.id, depth + 1);
+      }
+    };
+    walk(0, 1);
+    const to = h('select', null, options);
+    to.value = String(knownFolder(self ? self.parent_id : hostOf(key).folder_id));
+    const d = openDialog({ title: `移动 - ${name}`, icon: '📁' });
+    mount(d.body, h('form', {
+      onsubmit: (e) => {
+        e.preventDefault();
+        d.close();
+        moveTo(key, Number(to.value));
+      },
+    },
+    field('移到', to),
+    h('div', { class: 'toolbar end' }, h('button', { type: 'button', onclick: d.close }, '取消'), h('button', { type: 'submit', class: 'primary' }, '移动'))));
   }
 
   const knownFolder = (id) => (folders.some((f) => f.id === id) ? id : 0);
@@ -287,17 +316,22 @@ async function managerView(win, onConnect) {
   }
 
   function row(key, depth, name, cells, { folder, open } = {}) {
+    const activate = () => {
+      const x = hostOf(key);
+      if (x) connect(x);
+      else if (key !== 'f0') fold(Number(key.slice(1)), open);
+    };
     const r = h('div', {
       class: 'mg-row', role: 'treeitem', 'data-key': key, 'aria-level': String(depth + 1),
       'aria-selected': String(key === selected), 'aria-expanded': folder && key !== 'f0' ? String(open) : null,
       draggable: key === 'f0' ? null : 'true',
-      onclick: () => select(key),
+      onclick: (ev) => {
+        select(key);
+        if (byTouch() && !ev.target.closest('button')) activate();
+      },
       oncontextmenu: (ev) => menu(ev, key),
       ondblclick: (ev) => {
-        if (ev.target.closest('button')) return;
-        const x = hostOf(key);
-        if (x) connect(x);
-        else if (key !== 'f0') fold(Number(key.slice(1)), open);
+        if (!byTouch() && !ev.target.closest('button')) activate();
       },
       ondragstart: (ev) => {
         dragging = key;
@@ -395,5 +429,5 @@ async function managerView(win, onConnect) {
       h('span', { class: 'spacer' }), search),
     msg, tree,
     h('label', { class: 'mg-foot' }, closeAfter, '连接后关闭窗口'));
-  search.focus();
+  if (!touchMode()) search.focus();
 }

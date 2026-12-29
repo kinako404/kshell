@@ -252,9 +252,13 @@ export function createQuickPanel(run) {
     const tabs = groups.map((x) => {
       const node = h('button', {
         type: 'button', class: x === g ? 'qc-group on' : 'qc-group',
-        title: x === g ? '双击改名 / 删除分类；把命令拖到这里移进这个分类' : '把命令拖到这里移进这个分类',
+        title: x === g ? '双击或右键改名 / 删除分类；把命令拖到这里移进这个分类' : '把命令拖到这里移进这个分类',
         onclick: () => pickGroup(x.id),
         ondblclick: () => groupDialog(x),
+        oncontextmenu: (e) => {
+          e.preventDefault();
+          groupDialog(x);
+        },
       }, `📁 ${x.name}`);
       dropTarget(node, (cid) => drop(move(cid, x.id, 0)));
       return node;

@@ -4,12 +4,14 @@ import { codeInput } from './login.js';
 import { securityPage, devicesPage } from './security.js';
 import { prefs, loadPrefs, setPrefs } from '../lib/prefs.js';
 import { setting, toggle, choice } from '../lib/setting.js';
+import { touchChoice, setTouch } from '../lib/touch.js';
 import { autoRoutePage } from './autoroute.js';
 import { mcpPage } from './mcp.js';
 
 // Keep unfinished edits when switching pages, except for login credentials and device data.
 
 const PAGE_KEY = 'kshell.settingsPage';
+const TOUCH = [['auto', '自动'], ['on', '开'], ['off', '关']];
 const THEMES = [['system', '跟随系统'], ['dark', '黑色'], ['light', '白色']];
 
 const PAGES = [
@@ -104,6 +106,7 @@ async function prefsPage(signal, rows) {
 function generalPage(signal) {
   return prefsPage(signal, (change) => {
     const theme = choice(THEMES, (id) => change({ theme: id }));
+    const touch = choice(TOUCH, setTouch);
     const confirmClose = toggle({ onchange: () => change({ confirm_close: confirmClose.checked }) });
     const reconnect = toggle({ onchange: () => change({ reconnect: reconnect.checked }) });
     const limit = h('input', {
@@ -112,6 +115,7 @@ function generalPage(signal) {
     });
     const show = () => {
       theme.set(prefs.theme);
+      touch.set(touchChoice());
       confirmClose.checked = prefs.confirm_close;
       reconnect.checked = prefs.reconnect;
       limit.value = String(prefs.reconnect_min);
@@ -120,6 +124,7 @@ function generalPage(signal) {
     return {
       el: [
         setting('主题', theme.el, '所有浏览器共用'),
+        setting('触控布局', touch.el, '按钮更大，终端下面多一排按键。只管这个浏览器，自动 = 主要用手指操作的设备打开'),
         setting('关闭终端标签前先提示', confirmClose),
         setting('SSH 断开后自动重连', reconnect),
         setting('重连时间上限', limit, '超过就停下，0 = 不限', '分钟'),

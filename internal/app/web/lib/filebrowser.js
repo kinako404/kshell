@@ -7,6 +7,7 @@ import { openViewer, mediaKind } from './viewer.js';
 import { createDirTree, join, parent } from './dirtree.js';
 import { createTextEditor, openEditorWindow, TEXT_LIMIT } from './texteditor.js';
 import { openPermDialog, octal, rwx } from './perms.js';
+import { byTouch, touchMode } from './touch.js';
 
 // createFileBrowser lists files on a server over SFTP: click a folder to
 // open it, double-click a picture or video to view it and any other file to
@@ -14,7 +15,8 @@ import { openPermDialog, octal, rwx } from './perms.js';
 // new tab, permissions, delete, copy the path, cd the terminal there). Files
 // dropped on it or picked with 上传 go to the current folder. Entries are
 // picked with a click (Ctrl and Shift for several) and moved by dragging them
-// onto a folder in the list or the tree.
+// onto a folder in the list or the tree. With a finger, which cannot drag, a
+// tap opens an entry and 选择多个 in its menu starts picking.
 //
 // There is a folder tree for jumping around, which follows the list. When
 // the browser is tall (beside the terminal) the tree sits below the list,
@@ -46,7 +48,7 @@ function treePrefs() {
   }
   const size = Number(p && p.size);
   const width = Number(p && p.width);
-  return { size: size >= 0.1 && size <= 0.8 ? size : 0.4, hidden: Boolean(p && p.hidden), width: width >= 120 && width <= 1200 ? width : 220 };
+  return { size: size >= 0.1 && size <= 0.8 ? size : 0.4, hidden: p ? Boolean(p.hidden) : touchMode() && window.innerWidth < 760, width: width >= 120 && width <= 1200 ? width : 220 };
 }
 
 // allDocs are the files open for editing in every file browser; leaving the
@@ -106,6 +108,10 @@ export function createFileBrowser(hostId, opts = {}) {
   // selection starts.
   let picked = new Set();
   let anchor = '';
+  // picking: taps select. held is what 移动… took along: {paths, folder}.
+  let picking = false;
+  let held = null;
+  const pickBar = h('div', { class: 'fb-pick', hidden: true });
   const pathInput = h('input', { class: 'mono fb-path', spellcheck: 'false', title: '输入路径后回车；点一下全选，方便复制或整段换掉' });
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
   const status = h('div', { class: 'fb-status' });
@@ -200,7 +206,7 @@ export function createFileBrowser(hostId, opts = {}) {
       pathInput,
       h('button', { type: 'button', class: 'small', title: '刷新', onclick: () => load(cwd || pathInput.value.trim()) }, '刷新'),
       h('button', { type: 'button', class: 'small primary', onclick: () => fileInput.click() }, '上传')),
-    main, jobList, h('div', { class: 'fb-foot' }, status, favBtn, favPop), fileInput);
+    main, jobList, pickBar, h('div', { class: 'fb-foot' }, status, favBtn, favPop), fileInput);
 
   // applyTree lays the tree out: beside the list at its saved width when the
   // browser is wide; otherwise below it at its saved height, or hidden with
@@ -486,6 +492,36 @@ export function createFileBrowser(hostId, opts = {}) {
   // lands on the row the first click hit.
   function showPicked() {
     for (const r of tbody.querySelectorAll('[data-name]')) r.classList.toggle('picked', picked.has(r.dataset.name));
+    showPickBar();
+  }
+
+  function showPickBar() {
+    pickBar.hidden = !picking && !held;
+    if (pickBar.hidden) return;
+    const button = (text, onclick, disabled, cls = 'small') => h('button', { type: 'button', class: cls, onclick, disabled }, text);
+    const stop = () => {
+      picking = false;
+      held = null;
+      picked.clear();
+      showPicked();
+    };
+    mount(pickBar, held ? [
+      h('span', null, `移动 ${held.paths.length} 项：打开要放进去的文件夹`),
+      button('移到这里', () => {
+        const what = held;
+        stop();
+        moveInto(what, cwd);
+      }, held.paths.some((p) => parent(p) === cwd || within(cwd, p)), 'small primary'),
+    ] : [
+      h('span', null, `已选 ${picked.size} 项`),
+      button('移动…', () => {
+        const all = entries.filter((x) => picked.has(x.name));
+        held = { paths: all.map((x) => join(cwd, x.name)), folder: all.some((x) => x.dir) };
+        picking = false;
+        picked.clear();
+        showPicked();
+      }, !picked.size, 'small primary'),
+    ], button('取消', stop));
   }
 
   function pick(name, ev) {
@@ -535,7 +571,7 @@ export function createFileBrowser(hostId, opts = {}) {
     });
     docs.set(p, doc);
     allDocs.add(doc);
-    doc.ed.load().then(() => doc.ed.focus());
+    doc.ed.load().then(() => { if (!touchMode()) doc.ed.focus(); });
   }
 
   // chmod sets entry e's permission bits and shows the result in place.
@@ -597,12 +633,13 @@ export function createFileBrowser(hostId, opts = {}) {
 
   function menuFor(ev, e) {
     const p = e ? join(cwd, e.name) : cwd;
+    const pickItem = byTouch() ? ['选择多个', () => { picking = true; showPicked(); }] : null;
     const cd = opts.onCd;
     if (!e) {
       showMenu(ev, [['上传文件到这里', () => fileInput.click()], ...createItems(), ['刷新', () => load(cwd)],
         ['复制当前路径', () => copyPath(cwd)], favItem(cwd), cd ? ['在终端 cd 到这里', () => cd(cwd)] : null]);
     } else if (e.dir) {
-      showMenu(ev, [['打开', () => load(p)], cd ? ['在终端 cd 到这里', () => cd(p)] : null, ['复制路径', () => copyPath(p)], favItem(p),
+      showMenu(ev, [['打开', () => load(p)], cd ? ['在终端 cd 到这里', () => cd(p)] : null, ['复制路径', () => copyPath(p)], favItem(p), pickItem,
         ['重命名 / 移动', () => rename(e)], ['打包下载（tar.gz）', () => downloadDir(p)], ...permItems(e), ['-'], ['删除', () => remove(e), 'danger']]);
     } else {
       const k = mediaKind(e.name);
@@ -612,6 +649,7 @@ export function createFileBrowser(hostId, opts = {}) {
         ['在新标签页编辑', () => openEditor(e)],
         ['下载', () => download(e)],
         ['-'],
+        pickItem,
         ['复制路径', () => copyPath(p)],
         ['重命名 / 移动', () => rename(e)],
         cd ? ['在终端 cd 到所在目录', () => cd(cwd)] : null,
@@ -624,15 +662,22 @@ export function createFileBrowser(hostId, opts = {}) {
 
   function showSummary() {
     const files = entries.filter((e) => !e.dir).length;
-    const text = `${entries.length - files} 个文件夹，${files} 个文件 · 双击打开（图片 / 视频查看，其它当文本编辑），Ctrl / Shift 多选，拖到文件夹里移动，右键看更多操作`;
+    const text = touchMode() ? `${entries.length - files} 个文件夹，${files} 个文件 · 点一下打开，长按看更多操作`
+      : `${entries.length - files} 个文件夹，${files} 个文件 · 双击打开（图片 / 视频查看，其它当文本编辑），Ctrl / Shift 多选，拖到文件夹里移动，右键看更多操作`;
     setStatus(h('span', { title: text }, text));
+  }
+
+  function openEntry(e) {
+    if (e.dir) load(join(cwd, e.name));
+    else if (mediaKind(e.name)) view(e);
+    else openDoc(e);
   }
 
   function render() {
     pathInput.value = cwd;
     renderFavs();
     picked = new Set(entries.map((e) => e.name).filter((n) => picked.has(n)));
-    mount(tbody, cwd !== '/' ? h('tr', { class: 'fb-row', 'data-dir': parent(cwd), ondblclick: () => load(parent(cwd)) },
+    mount(tbody, cwd !== '/' ? h('tr', { class: 'fb-row', 'data-dir': parent(cwd), onclick: (ev) => { if (byTouch() && !ev.target.closest('button')) load(parent(cwd)); }, ondblclick: () => { if (!byTouch()) load(parent(cwd)); } },
       h('td', { colspan: '3' }, h('button', { type: 'button', class: 'link fb-name', onclick: () => load(parent(cwd)) }, '📁 ..'))) : null,
     entries.map((e) => h('tr', {
       class: 'fb-row' + (e.name.startsWith('.') ? ' fb-hidden' : '') + (picked.has(e.name) ? ' picked' : ''),
@@ -645,24 +690,26 @@ export function createFileBrowser(hostId, opts = {}) {
         startDrag(ev, all.map((x) => join(cwd, x.name)), all.some((x) => x.dir));
       },
       ondragend: endDrag,
-      onclick: (ev) => { if (!ev.target.closest('button') || several(ev)) pick(e.name, ev); },
-      title: `${e.mode}${e.broken ? '' : ' · ' + octal(e.perm)}${e.link ? ' · 链接' : ''}${e.broken ? '（目标不存在）' : ''}`,
-      ondblclick: () => {
-        if (e.dir) load(join(cwd, e.name));
-        else if (mediaKind(e.name)) view(e);
-        else openDoc(e);
+      onclick: (ev) => {
+        if (picking) pick(e.name, { ctrlKey: true });
+        else if (ev.target.closest('button') && !several(ev)) return;
+        else if (byTouch()) openEntry(e);
+        else pick(e.name, ev);
       },
+      title: `${e.mode}${e.broken ? '' : ' · ' + octal(e.perm)}${e.link ? ' · 链接' : ''}${e.broken ? '（目标不存在）' : ''}`,
+      ondblclick: () => { if (!byTouch()) openEntry(e); },
       oncontextmenu: (ev) => {
         pick(e.name);
         menuFor(ev, e);
       },
     },
     h('td', null, e.dir
-      ? h('button', { type: 'button', class: 'link fb-name dir', onclick: (ev) => { if (!several(ev)) load(join(cwd, e.name)); } }, `${icon(e)} ${e.name}${e.link ? ' ↪' : ''}`)
+      ? h('button', { type: 'button', class: 'link fb-name dir', onclick: (ev) => { if (!several(ev) && !picking) load(join(cwd, e.name)); } }, `${icon(e)} ${e.name}${e.link ? ' ↪' : ''}`)
       : h('span', { class: 'fb-name' }, `${icon(e)} ${e.name}${e.link ? ' ↪' : ''}`)),
     h('td', { class: 'num' }, e.dir ? '' : fmtBytes(e.size)),
     h('td', { class: 'num' }, fmtClock(e.mtime)))));
     showSummary();
+    showPickBar();
   }
 
   function load(p) {
@@ -690,7 +737,10 @@ export function createFileBrowser(hostId, opts = {}) {
         resumeJobs().catch(() => {});
         loadFavs();
       }
-      if (changed) picked.clear();
+      if (changed) {
+        picked.clear();
+        picking = false;
+      }
       cwd = res.path;
       entries = res.entries;
       if (changed && opts.onDir) opts.onDir(cwd);
