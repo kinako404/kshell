@@ -533,10 +533,18 @@ function connect(t) {
   ws.binaryType = 'arraybuffer';
   t.ws = ws;
   let opened = false;
+  let replay = false;
+  t.muted = false;
   ws.onopen = () => { opened = true; };
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') {
-      t.term.write(new Uint8Array(ev.data));
+      // the replay holds questions programs asked the terminal earlier; the
+      // answers would now end up on the command line
+      if (replay) {
+        replay = false;
+        t.muted = true;
+        t.term.write(new Uint8Array(ev.data), () => { t.muted = false; });
+      } else t.term.write(new Uint8Array(ev.data));
       return;
     }
     let m = {};
@@ -551,6 +559,7 @@ function connect(t) {
       saveActive();
       // an existing shell sends its recent output next: start from a clean
       // terminal so what is already on screen is not shown twice
+      replay = m.resumed;
       if (m.resumed) t.term.reset();
       else if (t.retry) t.term.write('\x1b[32m[已重新连接。这是新的 shell，断开前的前台程序已经中断]\x1b[0m\r\n');
       endRetry(t);
@@ -752,7 +761,7 @@ async function openTab(x, sessionId = '', quiet = false, dir = '') {
     } else if (d === '\x03' && t.retry) giveUp(t, '已停止自动重连');
   };
   const touch = touchTerm(t.term, shellBox, { send, refit: () => fitTab(t) });
-  t.term.onData((d) => send(touch.filter(d)));
+  t.term.onData((d) => { if (!t.muted) send(touch.filter(d)); });
   t.term.onResize(() => sendResize(t));
   t.ro = new ResizeObserver(() => fitTab(t));
   t.ro.observe(shellBox);
