@@ -370,6 +370,8 @@ function renderTabs() {
       byTouch() && i < tabs.length - 1 ? ['往右移', () => shiftTab(t, 1)] : null,
       ['-'],
       ['关闭', () => closeTab(t)],
+      tabs.length > 1 ? ['关闭其他', () => closeTabs(tabs.filter((x) => x !== t))] : null,
+      tabs.length > 1 ? ['关闭全部', () => closeTabs([...tabs])] : null,
     ]),
   },
   h('span', { class: `term-dot ${t.state}` }),
@@ -435,23 +437,31 @@ function disposeTab(t) {
   t.side.remove();
 }
 
-async function closeTab(t) {
-  if (t.sessionId && prefs.confirm_close && !(await ask({
-    title: '关闭终端', message: `关闭 ${t.title} 的终端？正在跑的前台命令会被中断。`, confirmText: '关闭',
+const closeTab = (t) => closeTabs([t]);
+
+// closeTabs closes all of list, asking at most once about the running shells
+// and once about unsaved files.
+async function closeTabs(list) {
+  const one = list.length === 1 ? list[0].title : '';
+  if (list.some((t) => t.sessionId) && prefs.confirm_close && !(await ask({
+    title: '关闭终端', message: `关闭 ${one ? `${one} ` : `${list.length} 个标签`}的终端？正在跑的前台命令会被中断。`, confirmText: one ? '关闭' : `关闭 ${list.length} 个`,
     onNever: () => setPrefs({ confirm_close: false }).catch(() => {}),
   }))) return;
-  const unsaved = t.files.unsaved();
-  if (unsaved && !(await ask({
-    title: '还没保存', message: `${t.title} 有 ${unsaved} 个打开的文件没保存，关闭会丢掉修改。`, confirmText: '不保存，关闭', danger: true,
+  const unsaved = list.filter((t) => !t.closing && t.files.unsaved());
+  if (unsaved.length && !(await ask({
+    title: '还没保存', message: `${unsaved.map((t) => `${t.title} 有 ${t.files.unsaved()} 个`).join('，')}打开的文件没保存，关闭会丢掉修改。`, confirmText: '不保存，关闭', danger: true,
   }))) return;
-  if (t.closing) return;
-  // ending the session is what stops the shell; dropping the socket alone
-  // would leave it running on the server
-  if (t.sessionId) del(`term/sessions/${t.sessionId}`).catch(() => {});
-  disposeTab(t);
-  const i = tabs.indexOf(t);
-  tabs.splice(i, 1);
-  if (active === t) active = tabs[Math.max(0, i - 1)] || null;
+  const gone = list.filter((t) => !t.closing);
+  if (!gone.length) return;
+  const before = tabs.slice(0, tabs.indexOf(active)).filter((t) => !gone.includes(t));
+  for (const t of gone) {
+    // ending the session is what stops the shell; dropping the socket alone
+    // would leave it running on the server
+    if (t.sessionId) del(`term/sessions/${t.sessionId}`).catch(() => {});
+    disposeTab(t);
+    tabs.splice(tabs.indexOf(t), 1);
+  }
+  if (gone.includes(active)) active = before.pop() || tabs[0] || null;
   if (active) activate(active);
   else renderTabs();
 }
